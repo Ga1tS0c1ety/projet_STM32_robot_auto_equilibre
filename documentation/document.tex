@@ -2549,29 +2549,128 @@
 	\subsection*{Séance 11 -- Boucle d'équilibre en simulation}
 	
 	\begin{sessionbox}
+		\textbf{Date :} 22 décembre 2026 -- séance terminée.
 		
-		\textbf{Objectif :} Tester le contrôle d'équilibre avant l'intégration physique.
+		\textbf{Objectif :} Étudier l'équilibre dynamique du robot B (pendule inversé sur base mobile), puis comparer plusieurs lois de commande avant toute implantation sur la STM32.
 		
-		\vspace{0.3cm}
+		\textbf{Configuration :} Simulation Python (NumPy, SciPy, Matplotlib), modèle plan non linéaire simplifié. Longueur effective $l=0{,}15$ m, gravité $g=9{,}81$ m/s$^2$, intégration numérique à pas de 1 ms. Les correcteurs sont étudiés avec un actionneur idéal en accélération, puis avec une limite de $\pm1{,}5$ m/s$^2$. Les animations utilisent une vue latérale, des courbes synchronisées, une caméra de suivi et une fréquence d'affichage allant jusqu'à 120 images/s. Le pas d'intégration, la cadence du correcteur et celle de l'affichage sont distincts.
 		
-		\textbf{Technologie :} Simulation logicielle d'un pendule inversé simplifié.
+		\textbf{S11.1 -- Modélisation et boucle ouverte :}
 		
-		\vspace{0.3cm}
+		L'angle $\theta$ est mesuré depuis la verticale ascendante, positif vers la droite. La position de la base est $x$, sa vitesse $v$, et sa commande idéale est l'accélération horizontale $a$. Le modèle retenu est
+		\[
+		\dot{x}=v,\quad \dot{v}=a,\quad
+		\dot{\theta}=\omega,\quad
+		\dot{\omega}=\frac{g\sin\theta-a\cos\theta}{l}.
+		\]
+		Sans commande ($a=0$), un angle initial de $5^\circ$ conduit à la chute : $90{,}44^\circ$ en 0,450 s, avec une vitesse angulaire finale de 11,43 rad/s. Le robot ne revient donc pas spontanément à la verticale.
 		
-		\textbf{Réalisation :}
+		\textbf{S11.2 -- Correcteur P :} $a=K_p\theta$. Deux essais ($K_p=15$ et 30, angles en radians) montrent que l'action proportionnelle peut restaurer l'équilibre autour de zéro mais ne fournit pas d'amortissement dans le modèle idéal. Augmenter $K_p$ augmente la raideur et la fréquence des oscillations. La condition linéaire $K_p>g$ ne garantit pas la convergence asymptotique.
 		
+		\textbf{S11.3 -- Correcteur PD :} $a=K_p\theta+K_d\omega$. Avec $K_p=15$ et $K_d=1{,}7647$, choisi pour un amortissement critique du modèle linéaire, l'angle revient pratiquement à zéro sans oscillation notable. À partir de $5^\circ$, la vitesse de la base se stabilise néanmoins vers 0,29 m/s. Le robot est droit mais continue de se déplacer : l'équilibre angulaire ne garantit pas l'immobilité.
+		
+		\textbf{S11.4 -- Correcteur PID et perturbation persistante :}
+		
+		Une perturbation d'accélération de $-0{,}30$ m/s$^2$ est introduite à $t=1$ s. Elle modélise abstraitement un écart constant entre commande demandée et accélération effective (ce n'est pas une mesure de biais de l'IMU). Avec le PD, l'angle résiduel est d'environ $3{,}32^\circ$. En ajoutant $K_i=5$, le terme intégral converge vers une contribution de $+0{,}30$ m/s$^2$, compensant le biais et ramenant l'angle vers zéro. La vitesse finale reste proche de 0,59 m/s : le PID d'angle ne régule ni la vitesse ni la position.
+		
+		\textbf{S11.5 -- Saturation et anti-windup :}
+		
+		On limite l'accélération à $\pm1{,}5$ m/s$^2$ et on utilise un angle initial de $8{,}5^\circ$, $K_p=15$, $K_d=1{,}7647$ et $K_i=15$. Sans anti-windup, I continue de croître quand l'actionneur est déjà saturé, ce qui dégrade le retour à l'équilibre. L'intégration conditionnelle bloque uniquement les mises à jour aggravant la saturation.
+		
+		\begin{center}
+			\small
+			\begin{tabular}{lrr}
+				\toprule
+				Indicateur & Sans anti-windup & Avec anti-windup\\
+				\midrule
+				Pic du terme I (m/s$^2$) & 0,996 & 0,376\\
+				Angle minimal & $-7{,}56^\circ$ & $-2{,}88^\circ$\\
+				Durée cumulée de saturation (s) & 0,546 & 0,338\\
+				Stabilisation dans $\pm0{,}2^\circ$ (s) & 3,497 & 2,649\\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Les deux essais ont été visualisés. L'anti-windup réduit le dépassement et le temps de saturation, mais ne résout pas la dérive de position ; dans cet essai, la vitesse finale avec anti-windup reste voisine de 0,48 m/s.
+		
+		\textbf{S11.6 -- Commande en cascade :} Une boucle externe P de vitesse fournit une consigne d'inclinaison à la boucle interne PD d'angle. Avec $K_v=0{,}05$ :
+		\[
+		\theta_{ref}=K_v(v_{ref}-v),\qquad
+		a=K_p(\theta-\theta_{ref})+K_d\omega.
+		\]
+		La dérivée porte sur la mesure d'angle et non sur la consigne. À partir du repos, la vitesse demandée est 0,30 m/s pendant 4 s, puis zéro jusqu'à 8 s. Le robot accélère, se redresse à vitesse constante, s'incline dans l'autre sens au freinage, puis s'immobilise vers $x=1{,}20$ m. L'angle maximal en valeur absolue est voisin de $1{,}89^\circ$.
+		\begin{center}
+			\fbox{\parbox{0.90\textwidth}{\centering
+					$v_{ref}-v$ $\longrightarrow$ P vitesse $\longrightarrow$ $\theta_{ref}$\\[0.15cm]
+					$(\theta_{ref},\theta,\omega)$ $\longrightarrow$ PD angle $\longrightarrow$ accélération\\[0.15cm]
+					$\longrightarrow$ robot $\longrightarrow$ $(x,v,\theta,\omega)$\\
+					$v$ revient à la boucle externe ; $\theta,\omega$ à la boucle interne.
+			}}
+		\end{center}
+		La cascade permet de commander la vitesse sans renoncer à l'équilibre. En l'absence de boucle de position, elle n'impose pas de retour à l'origine.
+		
+		\textbf{S11.7 -- Retour d'état et LQR :}
+		
+		Le vecteur d'état est $X=[x,v,\theta,\omega]^T$. La linéarisation autour de la verticale donne $\dot X=AX+Bu$ avec une commande $u=a$. La matrice de commandabilité est de rang 4. Le retour d'état $u=-K(X-X_{ref})$ permet de traiter les quatre états avec une seule commande.
+		
+		Le LQR est choisi plutôt que le réglage manuel par placement de pôles. Pour $Q=\operatorname{diag}(4,2,100,1)$ et $R=1$, la résolution de Riccati en temps continu donne
+		\[
+		K\simeq[-2,\;-3{,}1964,\;-29{,}9614,\;-3{,}6328].
+		\]
+		L'essai non linéaire à partir de $5^\circ$ montre que le robot avance pour récupérer l'équilibre, freine puis revient près de l'origine. Après 8 s, angle, vitesse et position sont pratiquement nuls. Un essai avec vitesse initiale de 0,48 m/s et un autre avec consigne de position de 0,50 m confirment le principe. La limitation de l'accélération est appliquée après calcul du LQR.
+		
+		\textbf{S11.8 -- MPC et commande par mode glissant (SMC) :}
+		
+		Un script commun compare MPC, SMC et LQR avec un même modèle non linéaire simulé, une commande mise à jour toutes les 20 ms, un pas d'intégration de 1 ms, une durée de 8 s et la limite d'accélération de $\pm1{,}5$ m/s$^2$.
 		\begin{itemize}
-			\item modélisation simplifiée de l'angle ;
-			\item test du PID angle ;
-			\item validation du comportement attendu.
+			\item \textbf{MPC :} modèle linéaire discrétisé par maintien d'ordre zéro, horizon de 40 pas (0,8 s), coût quadratique avec pénalité terminale, contraintes prédictives d'accélération et d'angle ($\pm12^\circ$). Seule la première commande optimisée est appliquée avant un nouveau calcul. Le solveur SLSQP est initialisé par la solution précédente ; un retour LQR sert de repli numérique en cas d'échec, sans garantie de faisabilité ni de sécurité.
+			\item \textbf{SMC :} la surface $s=K(X-X_{ref})$ est issue du gain LQR. On combine une commande équivalente calculée à partir du modèle non linéaire et une action de convergence de gain 0,65 m/s$^2$. Une couche limite de largeur 0,1 remplace la fonction signe pure pour réduire le chattering ; le mode discontinu est également disponible.
+			\item \textbf{LQR :} même gain de référence, avec saturation en sortie. Il ne planifie pas les contraintes.
+		\end{itemize}
+		\begin{center}
+			\small
+			\begin{tabular}{lrrr}
+				\toprule
+				À 8 s, départ à $5^\circ$ & LQR & MPC & SMC\\
+				\midrule
+				Position (cm) & $-0{,}015$ & $-0{,}012$ & $2{,}150$\\
+				Vitesse (m/s) & 0,00020 & 0,00032 & $-0{,}00492$\\
+				Angle ($^\circ$) & $-0{,}0011$ & $-0{,}0005$ & $-0{,}0024$\\
+				Saturation cumulée (s) & 0,080 & 0,060 & 0,040\\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Ces valeurs proviennent des essais numériques de référence, sans biais. Aucun échec du solveur MPC n'a été observé pour cet essai.
+		
+		\begin{center}
+			\small
+			\begin{tabular}{lrrr}
+				\toprule
+				Position finale à 8 s (m) & LQR & MPC & SMC\\
+				\midrule
+				Consigne 0,50 m, départ au repos & 0,50021 & 0,50019 & 0,48349\\
+				Consigne 0 m, biais $-0{,}30$ m/s$^2$ & 0,15018 & 0,18527 & 0,03570\\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Dans l'essai perturbé, le biais commence à 1 s et l'angle initial est de $5^\circ$. Le SMC présente ici un écart de position moindre, mais aussi des oscillations de commande. Le MPC respecte la limite de commande dès l'optimisation, alors que le LQR peut demander plus que la valeur autorisée avant saturation. Ces résultats dépendent du modèle, des gains, de l'horizon et des scénarios ; ils ne constituent pas un classement universel des méthodes.
+		
+		\textbf{Problèmes rencontrés et solutions :}
+		\begin{itemize}
+			\item Animation initialement saccadée : séparation du calcul numérique et de la visualisation, affichage à fréquence élevée et animation optimisée.
+			\item P non amorti : ajout du terme D ; biais persistant : ajout du terme I ; accumulation de I pendant la saturation : anti-windup.
+			\item Angle stabilisé mais base mobile : ajout d'une boucle de vitesse, puis passage au retour d'état à quatre variables.
+			\item Chattering observé avec le SMC : compromis couche limite/robustesse. Une étude du Super-Twisting pourra être menée ultérieurement.
+			\item MPC : possibilité d'ajouter des contraintes de position et de variation de commande discutée, mais non testée pendant cette séance. Une limite de position trop stricte peut rendre la récupération impossible.
 		\end{itemize}
 		
-		\vspace{0.3cm}
+		\textbf{Scripts de simulation :} \texttt{boucle\_ouverte.py}, \texttt{correcteur\_p.py}, \texttt{correcteur\_pd.py}, \texttt{correcteur\_pid.py}, \texttt{anti\_windup.py}, \texttt{commande\_cascade.py}, \texttt{correcteur\_lqr.py}, \texttt{mpc\_mode\_glissant.py}.
 		
-		\textbf{Apprentissage :}
+		\textbf{Apprentissage et décision :}
+		Le LQR est retenu comme candidat de référence pour une première implantation embarquée en raison de sa simplicité de calcul et de la régulation des quatre états. Le MPC et le SMC restent des alternatives expérimentales. Le placement de pôles n'est pas approfondi ; l'apprentissage par renforcement (RL) a été évoqué sans implémentation.
 		
-		Toujours tester un contrôle avant de l'appliquer directement à un système instable réel.
+		\textbf{Limites :} Le modèle impose directement l'accélération de la base ; il ne représente pas encore le couple moteur, les masses et inerties réelles, les frottements, les jeux, les délais de mesure, le courant ni le lien PWM--accélération. Les états sont disponibles idéalement. Les gains numériques ne sont donc pas transférables tels quels au matériel. Aucun test d'équilibre physique n'a été réalisé. Les performances temporelles du solveur sur ordinateur ne garantissent pas son exécution en temps réel sur STM32.
 		
+		\textbf{Prochaine étape :} Construire et caractériser le châssis (séance 12), identifier les paramètres réels, vérifier le sens des mesures et des actionneurs, puis préparer une première boucle d'équilibre avec protections adaptées.
 	\end{sessionbox}
 	
 	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -3810,6 +3909,141 @@
 	Le retour d'état, éventuellement réglé par LQR, utilise un modèle d'état et des états mesurés ou estimés. La commande prédictive MPC optimise une séquence de commandes sous contraintes à partir d'un modèle. Ces approches sont pertinentes à étudier pour des systèmes plus complexes, mais n'ont pas été implémentées ni comparées expérimentalement dans cette séance.
 	
 	Le choix FF+PI est donc local : une boucle de vitesse simple sur M1, sous les conditions et gains essayés. L'équilibrage angulaire du robot est un problème distinct et pourra nécessiter une autre structure de régulation.
+	
+	
+	\subsection*{Robot auto-équilibré : pendule inversé et commande moderne}
+	
+	\subsubsection*{Modèle non linéaire et linéarisation}
+	
+	Le modèle de la séance 11 assimile le corps à une masse ponctuelle à distance $l$ de l'axe de la base, dont on prescrit l'accélération $a$. La gravité éloigne le pendule de la verticale ascendante ; une accélération de la base vers le côté de la chute produit un effet opposé. En négligeant les pertes :
+	\[
+	l\ddot\theta=g\sin\theta-a\cos\theta.
+	\]
+	Pour de petits angles en radians, $\sin\theta\simeq\theta$ et $\cos\theta\simeq1$. On obtient $l\ddot\theta=g\theta-a$. En boucle ouverte, les valeurs propres angulaires sont $\pm\sqrt{g/l}$ : une valeur propre positive explique l'instabilité. Pour $l=0{,}15$ m, le taux de croissance est d'environ $8{,}09$ s$^{-1}$.
+	
+	L'intégrateur semi-implicite utilisé met à jour d'abord les vitesses, puis les positions :
+	\[
+	\begin{aligned}
+		v_{k+1}&=v_k+a_k\Delta t,& x_{k+1}&=x_k+v_{k+1}\Delta t,\\
+		\omega_{k+1}&=\omega_k+\ddot\theta_k\Delta t,&
+		\theta_{k+1}&=\theta_k+\omega_{k+1}\Delta t.
+	\end{aligned}
+	\]
+	Il ne faut pas confondre la simulation numérique avec l'identification du modèle réel, ni la fréquence d'animation avec celle du contrôle.
+	
+	\subsubsection*{P, PD et PID d'angle : rôle des gains}
+	
+	On adopte la convention $\theta>0$ vers la droite, avec une consigne verticale nulle. Avec $a=K_p\theta+K_d\omega$, le modèle devient
+	\[
+	l\ddot\theta+K_d\dot\theta+(K_p-g)\theta=0.
+	\]
+	Pour $K_p>g$, le correcteur P seul crée une oscillation non amortie dans le modèle linéaire idéal. L'ajout d'un $K_d>0$ permet la convergence asymptotique. En identifiant à un second ordre standard :
+	\[
+	\omega_n=\sqrt{\frac{K_p-g}{l}},\qquad
+	\zeta=\frac{K_d}{2\sqrt{l(K_p-g)}}.
+	\]
+	L'amortissement critique ($\zeta=1$) conduit à $K_d=2\sqrt{l(K_p-g)}\simeq1{,}7647$ avec $K_p=15$.
+	
+	Si l'accélération réelle vaut $a=a_c+d$, où $d$ est constant, le PD laisse un angle d'équilibre $\theta_{eq}\simeq-d/(K_p-g)$. Avec $d=-0{,}30$ m/s$^2$, on retrouve environ $3{,}31^\circ$. Le PID ajoute $K_i z$, où $\dot z=\theta$. En régime établi stable non saturé, $\theta=0$ et $K_i z=-d$. Le polynôme caractéristique linéaire est
+	\[
+	l\lambda^3+K_d\lambda^2+(K_p-g)\lambda+K_i.
+	\]
+	Avec $K_p>g$, $K_d>0$, le critère de Routh-Hurwitz impose également $0<K_i<K_d(K_p-g)/l$ (environ 61,1 pour les gains de la séance). Cela ne couvre ni les saturations ni les grands angles.
+	
+	\subsubsection*{Saturation, intégration conditionnelle et boucle en cascade}
+	
+	La commande demandée $a_c$ peut dépasser les capacités d'un actionneur. La commande appliquée est $a=\operatorname{sat}_{[-a_{max},a_{max}]}(a_c)$ en l'absence de perturbation. L'intégrale risque de s'accumuler malgré l'impossibilité physique de produire la commande demandée : c'est le windup. Avec des gains positifs, l'anti-windup conditionnel refuse l'intégration lorsque la borne haute est dépassée et $\theta>0$, ou lorsque la borne basse est dépassée et $\theta<0$. Il autorise les corrections qui ramènent la commande vers la plage admissible.
+	
+	L'angle nul n'impose pas $v=0$ : si l'accélération devient nulle, la vitesse acquise demeure dans ce modèle sans frottements. En cascade, la boucle lente de vitesse engendre une inclinaison de référence, tandis que la boucle rapide d'angle commande l'accélération. Ainsi une seule entrée physique est utilisée mais deux objectifs sont coordonnés. La position n'est pas explicitement contrôlée tant qu'une troisième boucle ou un retour d'état ne la prend pas en compte.
+	
+	\subsubsection*{Représentation d'état, commandabilité et retour d'état}
+	
+	Le système linéarisé s'écrit $\dot X=AX+Bu$, avec $X=[x,v,\theta,\omega]^T$, $u=a$ et
+	\[
+	A=\begin{pmatrix}
+		0&1&0&0\\
+		0&0&0&0\\
+		0&0&0&1\\
+		0&0&g/l&0
+	\end{pmatrix},\qquad
+	B=\begin{pmatrix}0\\1\\0\\-1/l\end{pmatrix}.
+	\]
+	La matrice $\mathcal C=[B\;AB\;A^2B\;A^3B]$ est de rang 4. Le modèle linéaire est donc commandable : une seule entrée peut agir sur les quatre états au cours du temps, ce qui ne signifie pas que leurs évolutions peuvent être imposées indépendamment à chaque instant.
+	
+	Pour une référence d'équilibre constante $X_{ref}=[x_{ref},0,0,0]^T$, posons $e=X-X_{ref}$. La loi $u=-Ke$ donne la dynamique fermée $\dot e=(A-BK)e$. Le signe moins vient de la convention de rétroaction ; les coefficients de $K$ eux-mêmes peuvent être négatifs. Un retour d'état stabilisant place les valeurs propres de $A-BK$ dans le demi-plan gauche en temps continu. Le choix LQR évite le réglage direct des pôles.
+	
+	\begin{center}
+		\fbox{\parbox{0.88\textwidth}{\centering
+				$X_{ref}$ et $X$ $\longrightarrow$ erreur $e$ $\longrightarrow$ gain $-K$\\[0.15cm]
+				$\longrightarrow$ saturation $\longrightarrow$ robot $\longrightarrow$ états $X$\\[0.15cm]
+				Les quatre états mesurés ou estimés sont renvoyés au calcul de commande.
+		}}
+	\end{center}
+	
+	\subsubsection*{LQR : optimiser l'équilibre et l'effort}
+	
+	Le Linear Quadratic Regulator minimise le coût
+	\[
+	J=\int_0^\infty(e^TQe+u^TRu)\,dt,\qquad Q\geq0,\ R>0.
+	\]
+	$Q$ pénalise les écarts des états (en tenant compte de leurs unités) et $R$ l'effort de commande. Le carré apparaît dans le coût pour pénaliser les erreurs positives comme négatives ; la commande optimale reste linéaire en $e$. La solution stabilisante de l'équation de Riccati
+	\[
+	A^TP+PA-PBR^{-1}B^TP+Q=0
+	\]
+	donne $K=R^{-1}B^TP$. Pour le modèle de la séance et les poids retenus, les valeurs propres de $A-BK$ sont approximativement $-9{,}54\pm1{,}69i$ et $-0{,}97\pm0{,}67i$. Ces valeurs concernent le modèle linéaire continu non saturé. Un LQR nominal ne garantit pas à lui seul un rejet sans erreur d'une perturbation constante ni le respect de contraintes d'état : on peut introduire des états intégrateurs, une estimation de perturbation ou une commande sous contraintes.
+	
+	\subsubsection*{MPC : prédiction et optimisation sous contraintes}
+	
+	Le Model Predictive Control discrétise le système à la période $T_s$. Avec un maintien d'ordre zéro :
+	\[
+	A_d=\exp(AT_s),\qquad B_d=\int_0^{T_s}\exp(A\tau)B\,d\tau.
+	\]
+	À chaque instant, l'algorithme minimise sur un horizon $N$ :
+	\[
+	\min_{u_0,\ldots,u_{N-1}}\ 
+	\sum_{j=0}^{N-1}(e_j^TQe_j+u_j^TRu_j)+e_N^TP_fe_N
+	\]
+	sous $X_{j+1}=A_dX_j+B_du_j$ et les contraintes retenues. Dans la séance, $N=40$, $T_s=20$ ms, $|u_j|\leq1{,}5$ m/s$^2$ et $|\theta_j|\leq12^\circ$ sur les états prédits concernés ; $P_f$ provient de la Riccati discrète. Le problème condensé est quadratique à contraintes linéaires. On applique $u_0$ seulement, puis on recalcule avec l'état suivant.
+	
+	\begin{center}
+		\fbox{\parbox{0.88\textwidth}{\centering
+				Mesure $X_k$ + référence + contraintes\\
+				$\downarrow$\\
+				Modèle prédictif $\longrightarrow$ optimisation de $u_0,\ldots,u_{N-1}$\\
+				$\downarrow$\\
+				Application de $u_0$ $\longrightarrow$ robot $\longrightarrow$ nouvelle mesure
+		}}
+	\end{center}
+	
+	Une contrainte supplémentaire $|x_j|\leq x_{max}$ ou $|u_j-u_{j-1}|\leq\Delta u_{max}$ est possible. Elle peut toutefois empêcher une manoeuvre de récupération. Une contrainte stricte doit impérativement être satisfaite ; une contrainte souple peut être relâchée par une variable d'écart pénalisée dans le coût. La sécurité réelle ne doit pas reposer sur le seul optimiseur. La faisabilité récursive, les écarts de modèle et le coût de calcul en temps réel doivent être étudiés. Les contraintes de position et de variation d'entrée n'ont pas été ajoutées aux essais de la séance 11.
+	
+	\subsubsection*{SMC : surface de glissement et chattering}
+	
+	Le Sliding Mode Control définit une surface scalaire $s=c e$ ($c=K$ dans notre essai), puis cherche à la rejoindre et à s'y maintenir. Avec $\dot X=f(X)+b(X)u$ et une référence d'équilibre constante :
+	\[
+	\dot s=cf(X)+cb(X)u,\qquad
+	u_{eq}=-\frac{cf(X)}{cb(X)}\quad (cb(X)\ne0).
+	\]
+	Une action de convergence s'ajoute à la commande équivalente :
+	\[
+	u=u_{eq}-\eta\operatorname{sign}(cb(X))\operatorname{sat}(s/\phi).
+	\]
+	$\eta$ règle l'amplitude de commutation, $\phi$ la largeur de la couche limite, et $\operatorname{sat}$ est limitée à $[-1,1]$. Dans le modèle idéal non saturé, hors couche limite, la dérivée de $V=s^2/2$ est négative pour $s\ne0$. Atteindre la surface ne suffit pas à lui seul : il faut aussi assurer la stabilité de la dynamique interne. Le choix de surface ici dérive du retour LQR. La robustesse vis-à-vis des perturbations agissant dans le canal de commande dépend notamment d'une autorité suffisante du moteur.
+	
+	La fonction signe pure peut conduire à des commutations rapides (chattering), renforcées par les délais, la discrétisation et les dynamiques non modélisées. Elles peuvent engendrer vibrations, variations de couple et échauffement. La couche limite rend la commande plus progressive, au prix d'un écart résiduel possible. Le Super-Twisting, une méthode d'ordre supérieur, a été évoqué comme piste d'amélioration, sans essai dans cette séance.
+	
+	\subsubsection*{Passage du modèle idéal au robot embarqué}
+	
+	\begin{center}
+		\fbox{\parbox{0.90\textwidth}{\centering
+				MPU6050 $\longrightarrow$ estimation $\theta,\omega$\\
+				Encodeurs + base de temps $\longrightarrow$ estimation $x,v$\\[0.15cm]
+				États + référence $\longrightarrow$ correcteur $\longrightarrow$ commande souhaitée\\
+				$\longrightarrow$ conversion en commande moteur + limites\\
+				$\longrightarrow$ PWM / TB6612FNG $\longrightarrow$ moteurs + châssis
+		}}
+	\end{center}
+	Ce schéma est une architecture envisagée et non encore validée. La séance 10 fournit une boucle de vitesse FF+PI, mais elle ne transforme pas automatiquement une accélération souhaitée en mouvement réel. Il faut caractériser la géométrie, les masses, les moteurs, la chaîne d'actionnement, les unités, les signes et les mesures, puis choisir une cadence de contrôle adaptée. Le LQR est un candidat léger en calcul (produit scalaire de quatre termes) ; le MPC exige un solveur avec budget temporel borné et le SMC nécessite une attention aux variations rapides de commande. Les limites électriques, mécaniques et logicielles doivent être étudiées avant toute tentative physique d'équilibre.
 	
 	
 	% ================================
