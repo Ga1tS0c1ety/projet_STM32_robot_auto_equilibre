@@ -1880,35 +1880,175 @@
 	\subsection*{Séance 9 -- Test moteur en boucle ouverte}
 	
 	\begin{sessionbox}
+		\textbf{Date :} Octobre--décembre 2026 (validation finale les 19 et 20 décembre).
 		
-		\textbf{Objectif :} Tester les moteurs sans contrôle fermé.
+		\textbf{Objectif :} Caractériser expérimentalement le motoréducteur M1 en boucle ouverte, à vide puis sous charge, afin de comprendre la relation entre la commande PWM, la vitesse, le courant et le couple résistant. Identifier un premier modèle dynamique utilisable lors de la future régulation de vitesse.
 		
-		\vspace{0.3cm}
+		\textbf{Objectif pédagogique :} Distinguer commande et mesure, diagnostiquer une incohérence d'encodeur par des essais comparatifs, identifier un gain statique et une constante de temps à partir de mesures réelles.
 		
-		\textbf{Technologie :} PWM fixe.
-		
-		\vspace{0.3cm}
-		
-		\textbf{Réalisation :}
-		
+		\textbf{Configuration matérielle et logicielle :}
 		\begin{itemize}
-			\item test à vitesse constante ;
-			\item test sous différentes charges ;
-			\item observation du comportement mécanique.
+			\item NUCLEO-F446RE, programmation C bare-metal sans HAL, driver TB6612FNG, alimentation moteur externe d'environ 5,05 V issue du LM2596, masses communes.
+			\item \texttt{PA6 / TIM3\_CH1} vers PWMA, \texttt{PC0/PC1} vers AIN1/AIN2, \texttt{PC2} vers STBY ; logique du driver et encodeur alimentés en 3,3 V.
+			\item TIM3 : \texttt{PSC=15}, \texttt{ARR=999}, PWM à 1 kHz, \texttt{CCR1} égal à dix fois le rapport cyclique en pourcentage.
+			\item TIM2 en mode encodeur 3, voies sur PA0 et PA1, résolution de calibration de la séance 5 : environ 3881 ticks par tour de l'arbre de sortie du réducteur.
+			\item TIM5 : \texttt{PSC=15}, base de temps à 1 MHz ; UART à 115200 bauds, terminal Picocom.
+			\item Pilotes existants \texttt{uart.c}, \texttt{pwm.c}, \texttt{encoder.c}, \texttt{timebase.c}, \texttt{moteur.c} et leurs en-têtes conservés ; scripts d'expérience dans \texttt{Src/main.c}.
 		\end{itemize}
 		
-		\vspace{0.3cm}
+		\begin{center}
+			\fbox{\parbox{0.90\textwidth}{\centering
+					Commande PWM $\longrightarrow$ TIM3 $\longrightarrow$ PA6 $\longrightarrow$ TB6612FNG $\longrightarrow$ M1\\[0.15cm]
+					Mouvement $\longrightarrow$ encodeur A/B $\longrightarrow$ PA0/PA1 $\longrightarrow$ TIM2\\[0.15cm]
+					TIM2 + TIM5 $\longrightarrow$ calcul vitesse $\longrightarrow$ USART2 $\longrightarrow$ Picocom
+			}}
+		\end{center}
+		La vitesse est mesurée et enregistrée, mais la commande ne dépend pas encore de cette mesure : la boucle reste ouverte.
 		
-		\textbf{Problème attendu :}
+		\textbf{Premières mesures et anomalie :}
 		
-		La vitesse varie selon la charge et l'état de la batterie.
+		Un premier test à 20~\% a validé le démarrage et l'arrêt du moteur. Lors du balayage de 20 à 80~\%, la vitesse mesurée augmente jusqu'à 50~\%, puis diminue de manière anormale malgré l'accélération perceptible du moteur. Deux essais aux PWM élevés puis un troisième balayage complet ont reproduit le défaut.
 		
-		\vspace{0.3cm}
+		\begin{center}
+			\begin{tabular}{r r r r}
+				\toprule
+				PWM (\%) & M1 initial & M1, 3e essai & M2 (comparaison) \\
+				\midrule
+				20 & 16 & 18 & 16 \\
+				30 & 27 & 30 & 25 \\
+				40 & 39 & 42 & 30 \\
+				50 & 48 & 48 & 32 \\
+				60 & 48 & 39 & 39 \\
+				70 & 40 & 37 & 44 \\
+				80 & 36 & 38 & 52 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Vitesses affichées en tr/min entiers par les premières versions du programme. Le second moteur, acheté avec le premier, a été essayé à titre comparatif ; la poursuite de l'identification s'est concentrée sur M1.
+		
+		\textbf{Démarche de diagnostic :}
+		\begin{enumerate}
+			\item Vérification de l'alimentation : tension VMOT observée entre 5,045 et 5,099 V. La stabilité moyenne au multimètre ne permet pas d'exclure des transitoires rapides. Les tensions moyennes aux bornes du moteur et les courants mesurés augmentent avec la commande.
+			\item Vérification de TIM5 contre SysTick : cinq essais d'une seconde donnent 1,000,004 ticks. Les mesures de durée sont proches de 100,000~\textmu s. Les deux sens de rotation manuelle sont détectés et le comptage reste stable à l'arrêt.
+			\item Analyse de l'hypothèse de débordement évoquée avec Jean-François Marchal : TIM2 est configuré sur 32 bits, ARR au maximum, le delta est calculé par soustraction modulaire. Un débordement n'explique pas les baisses répétées à des positions et vitesses différentes.
+			\item Essai A/B/A du filtre numérique de TIM2 à 40~\% : réglages IC1F/IC2F à 0, puis 15, puis 0. Le premier essai donne 3794, 3501 et 3834 ticks sur deux secondes. Le filtre maximal ne résout pas la baisse de comptage.
+			\item Diagnostic simultané du compteur TIM2 et des fronts observés par lecture GPIO sur PA0/PA1. Les acquisitions sont mémorisées en RAM pour éviter que les transmissions UART bloquantes ne perturbent la mesure.
+		\end{enumerate}
+		
+		\begin{center}
+			\begin{tabular}{r r r r r}
+				\toprule
+				PWM (\%) & Filtre & $|\Delta CNT|$ & Fronts A+B & Sauts 2 bits \\
+				\midrule
+				40 & 0 & 4562 & 4927 & 250 \\
+				40 & 15 & 4530 & 4969 & 153 \\
+				40 & 0 & 4945 & 4956 & 2 \\
+				60 & 0 & 5753 & 7604 & 786 \\
+				60 & 15 & 4653 & 7627 & 978 \\
+				60 & 0 & 5097 & 7644 & 1006 \\
+				40 & 0 & 5067 & 5106 & 10 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		À 60~\%, le nombre de fronts reste proche de 7600, alors que le comptage net TIM2 varie fortement. L'écart atteint environ 39~\%. Le problème se situe probablement dans la qualité ou l'exploitation des signaux de quadrature. Une lecture GPIO logicielle peut également manquer des transitions rapprochées : elle constitue un contrôle croisé, pas une référence indépendante de vitesse mécanique.
+		
+		\textbf{Correction expérimentale :}
+		
+		Les pull-up internes sont activées sur PA0 et PA1 après \texttt{encoder\_init()}, avec les bits PUPDR à \texttt{0101} (valeur 5). Lors du premier test, PA0 ne présente plus de transitions alors que PA1 continue à commuter. Le programme coupe le moteur après deux acquisitions consécutives à comptage insuffisant. Après mise hors tension, les deux fils de signal sont intervertis : la voie A physique est désormais sur PA1, la voie B sur PA0. Les deux voies fonctionnent et la vitesse signée change de signe, conformément à l'inversion de quadrature.
+		
+		Deux cycles de confirmation A/B/A à 40 et 60~\% sont effectués. Au second cycle, les trois vitesses à 60~\% sont 58,79, 59,22 et 59,05 tr/min en valeur absolue. Aucun saut de deux bits n'est détecté ; une seule transition de sens opposé est relevée. Le comptage TIM2 et le total des fronts concordent à environ 0,03~\% près.
+		
+		\begin{warningbox}
+			La correction du symptôme est reproductible, mais la cause physique initiale n'est pas isolée. La manipulation des connexions et l'activation des pull-up ont toutes deux modifié les conditions. Un faux contact ou une perturbation électrique restent possibles ; le type exact de sortie de l'encodeur n'a pas été établi. Aucun oscilloscope n'a été utilisé. Le filtre est finalement conservé à zéro et le câblage corrigé est maintenu.
+		\end{warningbox}
+		
+		\textbf{Caractérisation finale à vide :}
+		
+		Sept paliers de 20 à 80~\%, par pas de 10~\%, sont réalisés avec une seconde de stabilisation, deux secondes de mesure, acquisition toutes les 100 ms et environ trois secondes de repos entre essais. Le bouton B1 arme ou interrompt l'essai, le driver est désactivé après chaque palier et les 30 acquisitions sont affichées après l'arrêt. Un seul cycle, sans redémarrage automatique, est prévu.
+		
+		\begin{center}
+			\begin{tabular}{r r r r r}
+				\toprule
+				PWM (\%) & $U$ (V) & $I$ (mA) & $|\Delta CNT|$ & $|N|$ (tr/min) \\
+				\midrule
+				20 & 0,941 & 120 & 2294 & 17,73 \\
+				30 & 1,412 & 153 & 3676 & 28,41 \\
+				40 & 1,882 & 183 & 5039 & 38,95 \\
+				50 & 2,348 & 212 & 6371 & 49,25 \\
+				60 & 2,826 & 237 & 7569 & 58,50 \\
+				70 & 3,299 & 262 & 8749 & 67,63 \\
+				80 & 3,777 & 282 & 9987 & 77,20 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Tensions et courants issus des mesures antérieures au multimètre, non simultanées aux mesures de vitesse finales. Les 210 acquisitions de ce dernier cycle ne contiennent aucun saut de deux bits ni transition inverse observée. Le plus grand écart entre le comptage net TIM2 et le total brut des fronts en régime établi est de 3 ticks sur environ 10,000, soit 0,03~\%.
+		
+		\textbf{Identification du modèle :}
+		
+		L'ajustement affine des sept points donne $N=0{,}987D-1{,}119$ (tr/min, $D$ en pourcentage), avec $R^2=0{,}99895$. Un ajustement de la réponse moyenne sur chaque fenêtre de 100 ms par un modèle du premier ordre donne les constantes de temps suivantes :
+		
+		\begin{center}
+			\begin{tabular}{c r r r r r r r}
+				\toprule
+				$D$ (\%) & 20 & 30 & 40 & 50 & 60 & 70 & 80 \\
+				\midrule
+				$\tau$ (ms) & 109 & 109 & 108 & 109 & 109 & 108 & 115 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		
+		\[
+		G(p)\approx\frac{0{,}987}{1+0{,}11p}
+		\]
+		Ce modèle relie les petites variations de commande en points de pourcentage aux variations de vitesse en tr/min à vide. Il ne valide ni le seuil de démarrage, ni la saturation, ni le comportement aux PWM extérieurs à la plage 20--80~\%. La résolution temporelle de 100 ms limite la précision de la constante de temps.
+		
+		\textbf{Caractérisation en charge :}
+		
+		Le moteur est fixé en hauteur. Une roue de diamètre 66,7 mm sert de surface d'enroulement pour une ficelle reliée à une bouteille fermée contenant successivement 100, 75 et 150 ml d'eau. La commande reste à 40~\%. L'espace annoncé entre la roue et le sol est d'environ 60 cm. La durée du cycle est réduite à 1,4 s (600 ms de stabilisation et 800 ms de mesure) afin de limiter le déplacement. Une limite logicielle supplémentaire de 4000 ticks est ajoutée, soit environ 21,6 cm théoriques au rayon de la roue. Elle est vérifiée toutes les 100 ms et ne garantit ni le maintien de la charge ni une protection contre les surintensités.
+		
+		\begin{center}
+			\fbox{\parbox{0.9\textwidth}{\centering
+					M1 fixé $\longrightarrow$ roue ($r=33{,}35$ mm) $\longrightarrow$ ficelle\\[0.1cm]
+					$\downarrow$\\
+					Bouteille + eau : poids $mg$, couple résistant $mgr$ à vitesse constante.
+			}}
+		\end{center}
+		
+		\begin{center}
+			\begin{tabular}{r r r r r}
+				\toprule
+				Eau (ml) & Couple eau (mN\,m) & Ticks & RPM & Baisse (\%) \\
+				\midrule
+				À vide & 0 & -- & 38,95 & 0 \\
+				75 & 24,54 & 1099 & 21,24 & 45,47 \\
+				100 & 32,72 & 965 & 18,65 & 52,12 \\
+				150 & 49,07 & 672 & 12,99 & 66,65 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		Les trois essais se terminent avec \texttt{FIN,OK,STBY=0,PWM=0}. Les ticks sont mesurés sur environ 800 ms ; aucun saut de deux bits ni transition inverse n'est observé, les totaux de fronts et TIM2 concordent intégralement. Les couples indiqués ne comprennent que l'eau, sans la masse de la bouteille, la ficelle ou les frottements. La référence à vide provient du palier de deux secondes. Le courant en charge n'a pas été relevé.
+		
+		\begin{center}
+			\begin{tabular}{l r l}
+				À vide & 38,95 & \textcolor{myblue}{\rule{7.79cm}{0.25cm}} \\
+				75 ml & 21,24 & \textcolor{myorange}{\rule{4.25cm}{0.25cm}} \\
+				100 ml & 18,65 & \textcolor{myorange}{\rule{3.73cm}{0.25cm}} \\
+				150 ml & 12,99 & \textcolor{myorange}{\rule{2.60cm}{0.25cm}}
+			\end{tabular}\\
+			\small Vitesse de sortie mesurée en tr/min à 40~\% de PWM.
+		\end{center}
+		
+		L'ajustement des trois essais chargés donne une pente d'environ $-0{,}338$ tr/min par mN\,m ajouté (couple de l'eau). Cette pente décrit le comportement local du montage ; la masse de la bouteille n'a pas été mesurée et une extrapolation jusqu'au blocage ne constituerait pas une estimation fiable du couple maximal.
 		
 		\textbf{Apprentissage :}
+		\begin{itemize}
+			\item Une mesure numérique incohérente peut masquer une évolution mécanique réelle. Vérifier séparément la commande PWM, la base de temps, l'alimentation et les signaux d'encodeur.
+			\item La charge mécanique correspond à un couple résistant. À commande fixe, la vitesse diminue lorsque ce couple augmente.
+			\item Le gain statique et la constante de temps fournissent une première représentation dynamique de M1 à vide.
+			\item La boucle ouverte ne compense pas une perturbation de charge. La régulation devra ajuster automatiquement la commande en tenant compte de la mesure de vitesse.
+		\end{itemize}
 		
-		La boucle ouverte est insuffisante pour un système dynamique précis.
-		
+		\textbf{Prochaine étape :} Séance 10, boucle de contrôle vitesse. Exploiter le modèle identifié, choisir une convention de signe cohérente, définir une consigne et régler progressivement le correcteur. Les mesures en courant sous charge, la zone morte réelle, les limites moteur et la validation de M2 restent à approfondir avant l'intégration complète.
 	\end{sessionbox}
 	
 	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -3021,6 +3161,85 @@
 	Le type \texttt{FiltreComplementaire} conserve l'angle estimé et la constante de temps. La fonction \texttt{filtre\_complementaire\_init()} initialise l'état avec le premier angle ACC, et \texttt{filtre\_complementaire\_update()} réalise la prédiction puis la correction. Le programme principal reste responsable de la lecture I2C, du calcul de \(\Delta t\) et de l'affichage UART.
 	
 	L'angle filtré pourra servir de mesure pour une régulation d'équilibre. Il devra cependant être vérifié après fixation mécanique du MPU6050, avec une fréquence de boucle maîtrisée et des tests de sécurité avant commande effective des moteurs.
+	
+	\subsection*{Caractérisation d'un moteur en boucle ouverte}
+	
+	\subsubsection*{Commande, vitesse et charge mécanique}
+	
+	Le rapport cyclique $D$ représente la commande du pont en H. La tension moyenne dépend notamment du rapport cyclique, de l'alimentation et du comportement du driver. Pour un moteur DC à aimants permanents, un modèle simplifié s'écrit, en grandeurs ramenées à l'arbre moteur :
+	\[
+	u=Ri+L\frac{di}{dt}+k_e\omega,\qquad
+	J\frac{d\omega}{dt}=k_t i-b\omega-C_r.
+	\]
+	Ici $R$ et $L$ sont la résistance et l'inductance du bobinage, $k_e$ et $k_t$ les constantes de force électromotrice et de couple, $J$ l'inertie, $b$ le coefficient de frottement visqueux et $C_r$ le couple résistant. Le réducteur adapte les vitesses et les couples entre l'arbre moteur et la sortie ; les valeurs expérimentales de la séance 9 se rapportent à cette dernière. À tension et vitesse stabilisées, une charge résistante supplémentaire tend à réduire la vitesse et à augmenter le courant, dans les limites du système. La hausse de courant sous charge n'a pas été mesurée pendant la séance 9.
+	
+	\subsubsection*{Couple résistant et mesure par levage}
+	
+	Un couple est une force appliquée avec un bras de levier. Lorsque la force est tangentielle à une roue de rayon $r$, $C=Fr$. Pour une masse levée à vitesse constante, la tension de la ficelle est approximativement $mg$, et
+	\[
+	C_r= mgr,\qquad P_m=C_r\omega,\qquad \omega=\frac{2\pi N}{60}.
+	\]
+	À titre d'exemple, 100 ml d'eau correspondent environ à $m=0{,}100$ kg. Avec $g=9{,}81$ m/s$^2$ et $r=0{,}03335$ m, le couple dû à l'eau vaut $0{,}03272$ N\,m. Pendant l'accélération, la tension vaut plutôt $m(g+a)$ ; l'inertie, les frottements, la bouteille et l'évolution du rayon d'enroulement modifient le couple effectif. Un essai avec bouteille est donc une estimation expérimentale, sans banc dynamométrique étalonné.
+	
+	\subsubsection*{Diagnostic de quadrature et résistances de tirage}
+	
+	Dans une quadrature idéale, les deux voies suivent un cycle de Gray : $00\rightarrow01\rightarrow11\rightarrow10\rightarrow00$, ou son inverse. Un seul bit change à chaque transition. TIM2 exploite ces transitions pour déterminer le déplacement signé. Une lecture simultanée $00\rightarrow11$ peut signaler une transition intermédiaire non observée, une perturbation ou un mauvais déphasage.
+	
+	\begin{center}
+		\fbox{\parbox{0.90\textwidth}{\centering
+				Encodeur A/B $\longrightarrow$ PA0/PA1 $\longrightarrow$ filtre d'entrée TIM2 $\longrightarrow$ compteur\\[0.1cm]
+				\texttt{GPIOA\_IDR} $\longrightarrow$ contrôle croisé des fronts et des transitions
+		}}
+	\end{center}
+	
+	Une pull-up maintient un niveau haut lorsque la sortie qui pilote une entrée est en haute impédance. Une sortie à collecteur ouvert nécessite un tirage adapté ; une sortie push-pull ne dépend normalement pas de celui-ci pour imposer les niveaux. Le registre GPIOA\_PUPDR code chaque broche sur deux bits (00 : aucun tirage, 01 : pull-up, 10 : pull-down). Pour PA0 et PA1, le code utilisé est :
+	\begin{verbatim}
+		A_PULL = (A_PULL & ~0xFU) | 0x5U;
+	\end{verbatim}
+	
+	IC1F et IC2F dans TIM2\_CCMR1 sélectionnent le filtrage des entrées. Le filtre peut rejeter les impulsions brèves ; un filtrage excessif peut aussi supprimer des transitions utiles. Le choix du filtre doit donc être validé expérimentalement. La permutation A/B inverse le sens de comptage ; elle ne permet pas, à elle seule, de conclure sur l'origine d'un défaut électrique.
+	
+	\subsubsection*{Identification statique}
+	
+	Le gain statique traduit une variation de sortie en réponse à une variation de commande en régime permanent. Dans la plage 20--80~\% étudiée à vide, le gain de M1 est estimé par la pente de la régression affine :
+	\[
+	N(D)\approx 0{,}987D-1{,}119,\qquad
+	K=\frac{\Delta N}{\Delta D}\approx0{,}987\ \frac{\mathrm{tr/min}}{\text{point de PWM}}.
+	\]
+	L'ordonnée à l'origine est propre à l'ajustement sur la plage observée. Elle ne permet pas d'identifier le seuil réel de démarrage. Si la commande est exprimée entre 0 et 1, le gain correspondant est environ 98,7 tr/min par unité de commande, soit environ 10,34 rad/s par unité de commande.
+	
+	\subsubsection*{Réponse indicielle et constante de temps}
+	
+	Une réponse du premier ordre à un échelon de commande se rapproche exponentiellement de sa valeur finale :
+	\[
+	N(t)=N_0+(N_\infty-N_0)(1-e^{-t/\tau}).
+	\]
+	À $t=\tau$, environ 63,2~\% de la variation finale est atteinte. À $3\tau$, environ 95~\% de cette variation est atteinte. Pour M1, $\tau\approx0{,}11$ s à vide, soit un temps de réponse à 95~\% d'environ 0,33 s pour le modèle.
+	
+	Les acquisitions de vitesse reposent sur le delta d'encodeur pendant un intervalle $\Delta t_k$. Elles représentent donc des vitesses moyennes sur une fenêtre, non des vitesses instantanées en fin de fenêtre. Pour un échelon partant du repos, la moyenne prédite est :
+	\[
+	\overline N_k= N_\infty\left[1-
+	\frac{\tau}{t_k-t_{k-1}}\left(e^{-t_{k-1}/\tau}-e^{-t_k/\tau}\right)\right].
+	\]
+	L'ajustement de cette expression aux acquisitions de 100 ms réduit le biais lié à la moyenne temporelle. Un modèle empirique linéarisé de la variation de vitesse en boucle ouverte est ainsi :
+	\[
+	\boxed{G(p)=\frac{\Delta N(p)}{\Delta D(p)}
+		\approx\frac{0{,}987}{1+0{,}11p}}
+	\]
+	Ce premier modèle n'inclut ni la dynamique du courant, ni le réducteur détaillé, ni les non-linéarités, ni les variations du couple résistant.
+	
+	\subsubsection*{Pourquoi fermer la boucle ?}
+	
+	\begin{center}
+		\fbox{\parbox{0.92\textwidth}{\centering
+				Boucle ouverte : PWM fixé $\longrightarrow$ moteur $\longrightarrow$ vitesse variable\\[0.2cm]
+				Boucle fermée : consigne $\longrightarrow$ erreur $\longrightarrow$ correcteur $\longrightarrow$ PWM $\longrightarrow$ moteur\\
+				$\hspace{0.2cm}\uparrow\hspace{7cm}\downarrow$\\
+				\hspace{0.5cm} vitesse mesurée $\longleftarrow$ encodeur $\longleftarrow$ mouvement
+		}}
+	\end{center}
+	
+	À 40~\% de PWM, l'expérience a donné 38,95 tr/min à vide et 12,99 tr/min avec 150 ml d'eau. En boucle ouverte, la commande ne change pas pour compenser cette perturbation. En boucle fermée, le correcteur pourra exploiter l'écart de vitesse et adapter le PWM, dans les limites de tension, courant, vitesse et stabilité du système. L'implémentation et le réglage de cette régulation relèvent de la séance suivante.
 	
 	\subsection*{PID}
 	
