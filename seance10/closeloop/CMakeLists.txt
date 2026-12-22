@@ -36,6 +36,7 @@ target_sources(${PROJECT_NAME} PRIVATE
   Src/encoder.c
   Src/timebase.c
   Src/moteur.c
+  Src/regulation.c
 )
 
 # Add include directories
