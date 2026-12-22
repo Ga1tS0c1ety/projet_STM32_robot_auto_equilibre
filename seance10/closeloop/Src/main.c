@@ -1,7 +1,7 @@
 /*
- * STM32F446RE - Seance 10.1
- * Mesure de vitesse a 50 Hz en boucle ouverte, moteur M1 a vide.
- * Aucun correcteur pour l'instant. Un seul essai par reset.
+ * STM32F446RE - Seance 10.2
+ * Asservissement P a 50 Hz, moteur M1 a vide, marche avant.
+ * Kp = 1.5 point de PWM / tr/min. Un seul essai par reset.
  */
 #include <stdint.h>
 #include "uart.h"
@@ -19,7 +19,8 @@
 #define CPR              3881U
 #define PERIODE_US       20000U
 #define NB_MESURES       150U
-#define PWM_TEST         40U
+#define CONSIGNE_MRPM    40000
+#define PWM_MAX          60U
 #define ARMEMENT_US      1000000U
 #define REBOND_US        50000U
 #define DEPART_US       3000000U
@@ -32,6 +33,9 @@ typedef struct {
     uint32_t dt_us;
     int32_t delta;
     int32_t rpm_milli;
+    int32_t erreur_milli;
+    uint8_t pwm_applique;
+    uint8_t pwm_calcule;
 } mesure_t;
 
 static mesure_t mesures[NB_MESURES];
@@ -84,6 +88,21 @@ static int32_t rpm_milli(int32_t delta, uint32_t dt_us)
                    / ((int64_t)CPR * dt_us));
 }
 
+/* P seul : Kp = 3/2, pas de terme anticipatif.
+   Entree en milli-tr/min ; sortie en points de PWM entiers.
+   Arrondi au point le plus proche puis saturation [0,60]. */
+static uint8_t correcteur_p(int32_t erreur_milli)
+{
+    if (erreur_milli <= 0) {
+        return 0U;
+    }
+    int64_t duty = ((int64_t)3 * erreur_milli + 500) / 1000;
+    if (duty > PWM_MAX) {
+        return PWM_MAX;
+    }
+    return (uint8_t)duty;
+}
+
 static void attendre_armement(void)
 {
     /* B1 doit etre relache lors du reset. */
@@ -124,7 +143,7 @@ int main(void)
     GPIOC_MODER &= ~(3UL << 26U);
     b1_repos = b1_niveau();
 
-    uart_send_string("\r\nS10.1,M1,PWM=40,Ts_us=20000,CPR=3881\r\n");
+    uart_send_string("\r\nS10.2,M1,P,Kp=3.0,REF_RPM=40,PWM_MAX=60,Ts_us=20000,CPR=3881\r\n");
     uart_send_string("B1_REPOS=");
     uart_send_uint(b1_repos);
     uart_send_string("\r\nPRET : maintenir B1 1 s puis relacher. B1 en marche = STOP.\r\n");
@@ -148,7 +167,8 @@ int main(void)
     uint32_t n = 0U;
     const char *raison = "OK";
 
-    pwm_set_duty(PWM_TEST);
+    uint8_t pwm_actuel = correcteur_p(CONSIGNE_MRPM);
+    pwm_set_duty(pwm_actuel);
     moteur_activer();
 
     while (n < NB_MESURES) {
@@ -178,12 +198,18 @@ int main(void)
             break;
         }
 
-        int32_t vitesse = rpm_milli(delta, dt);
+        /* Avec le cablage actuel, moteur_avant donne delta negatif. */
+        int32_t vitesse = -rpm_milli(delta, dt);
+        int32_t erreur = CONSIGNE_MRPM - vitesse;
+        uint8_t pwm_suivant = correcteur_p(erreur);
 
         mesures[n].t_us = maintenant - debut;
         mesures[n].dt_us = dt;
         mesures[n].delta = delta;
         mesures[n].rpm_milli = vitesse;
+        mesures[n].erreur_milli = erreur;
+        mesures[n].pwm_applique = pwm_actuel;
+        mesures[n].pwm_calcule = pwm_suivant;
         n++;
 
         ancien_compteur = compteur;
@@ -200,19 +226,32 @@ int main(void)
             raison = "VITESSE_ANORMALE";
             break;
         }
+        if (delta > 2) {
+            raison = "SENS_INVERSE";
+            break;
+        }
+
+        /* La vitesse mesurée correspond au PWM de la fenetre precedente.
+           La nouvelle commande sera active pendant la fenetre suivante. */
+        if (n < NB_MESURES) {
+            pwm_set_duty(pwm_suivant);
+            pwm_actuel = pwm_suivant;
+        }
     }
 
     /* Toute transmission UART a lieu apres l'arret du moteur. */
     securite_arret();
 
-    uart_send_string("n,t_us,dt_us,delta_ticks,rpm_signee,pwm_pct\r\n");
+    uart_send_string("n,t_us,dt_us,delta_ticks,rpm_avant,erreur_rpm,pwm_applique,pwm_calcule\r\n");
     for (uint32_t i = 0; i < n; i++) {
         uart_send_uint(i + 1U); uart_send_char(',');
         uart_send_uint(mesures[i].t_us); uart_send_char(',');
         uart_send_uint(mesures[i].dt_us); uart_send_char(',');
         afficher_entier_signe(mesures[i].delta); uart_send_char(',');
         afficher_rpm(mesures[i].rpm_milli); uart_send_char(',');
-        uart_send_uint(PWM_TEST); uart_send_string("\r\n");
+        afficher_rpm(mesures[i].erreur_milli); uart_send_char(',');
+        uart_send_uint(mesures[i].pwm_applique); uart_send_char(',');
+        uart_send_uint(mesures[i].pwm_calcule); uart_send_string("\r\n");
     }
     uart_send_string("FIN,");
     uart_send_string(raison);
