@@ -1,7 +1,9 @@
 /*
- * STM32F446RE - Seance 10.7
- * Comparaison FF, PI, FF+PI, FF+PID - M1, marche avant.
- * Protocole unique a vide / sous charge, 30 tr/min, 2 s maximum nominal.
+ * STM32F446RE - Seance 10.8
+ * Rejet de perturbation FF+PI / FF+PID - M1, marche avant.
+ * A vide, 30 tr/min, 90 mesures (1,8 s nominal).
+ * Perturbation logicielle : -10 points du PWM nominal de 0,6 a 1,2 s.
+ * Aucun contact avec les pieces mobiles pendant le test.
  */
 #include <stdint.h>
 #include "uart.h"
@@ -18,22 +20,22 @@
 
 #define CPR              3881U
 #define PERIODE_US       20000U
-#define NB_MESURES       100U
+#define NB_MESURES       90U
 #define CONSIGNE_MRPM    30000
 #define DISTANCE_MAX_TICKS 4000U
-#define DUREE_MAX_US     2100000U
+#define DUREE_MAX_US     1900000U
 
-/* Configuration de l'essai : changer uniquement ces deux valeurs.
-   CHARGE_ML est une etiquette de journal, pas une mesure ni une protection. */
+/* Configuration : changer STRATEGIE uniquement entre les essais. */
 #ifndef STRATEGIE
-#define STRATEGIE        0
+#define STRATEGIE        3
 #endif
-#ifndef CHARGE_ML
-#define CHARGE_ML        0U
+#if STRATEGIE != 2 && STRATEGIE != 3
+#error STRATEGIE doit valoir 2 (FF_PI) ou 3 (FF_PID)
 #endif
-#if STRATEGIE < 0 || STRATEGIE > 3
-#error STRATEGIE doit valoir 0 (FF), 1 (PI), 2 (FF_PI), 3 (FF_PID)
-#endif
+
+#define PERT_DEBUT_US    600000U
+#define PERT_FIN_US      1200000U
+#define PERT_PWM_POINTS  (-10)
 #define PWM_MAX          60U
 #define ARMEMENT_US      1000000U
 #define REBOND_US        50000U
@@ -49,7 +51,9 @@ typedef struct {
     int32_t rpm_milli;
     int32_t erreur_milli;
     uint8_t pwm_applique;
-    uint8_t pwm_calcule;
+    uint8_t pwm_calcule; /* Commande nominale pour la fenetre suivante. */
+    uint8_t pwm_demande; /* Commande nominale de la fenetre mesuree. */
+    int8_t perturbation; /* Offset injecte pendant la fenetre mesuree. */
     int32_t p_milli;
     int32_t i_milli;
     int32_t d_milli;
@@ -65,8 +69,6 @@ static int32_t derivee_filtree_milli = 0;
 static const char *nom_strategie(void)
 {
     switch (STRATEGIE) {
-    case 0: return "FF";
-    case 1: return "PI";
     case 2: return "FF_PI";
     default: return "FF_PID";
     }
@@ -143,12 +145,6 @@ static uint8_t correcteur_pid(int32_t erreur_milli, int32_t vitesse_milli,
                               uint32_t dt_us, int32_t *p_milli)
 {
     const int32_t limite = (int32_t)PWM_MAX * 1000;
-    if (STRATEGIE == 0) {
-        *p_milli = 0;
-        integrale_milli = 0;
-        derivee_filtree_milli = 0;
-        return (uint8_t)((feedforward_milli + 500) / 1000);
-    }
     *p_milli = (int32_t)(((int64_t)3 * erreur_milli) / 2);
     /* Derivee sur la mesure (evite le kick lie aux changements de consigne).
        Filtre passe-bas par Euler implicite, tau_D = 40000 us. */
@@ -165,7 +161,7 @@ static uint8_t correcteur_pid(int32_t erreur_milli, int32_t vitesse_milli,
                                   / 1000000LL);
 
     int32_t candidat = integrale_milli + increment;
-    int32_t i_min = (STRATEGIE == 1) ? 0 : -limite;
+    int32_t i_min = -limite;
     if (candidat < i_min) {
         candidat = i_min;
     } else if (candidat > limite) {
@@ -186,6 +182,24 @@ static uint8_t correcteur_pid(int32_t erreur_milli, int32_t vitesse_milli,
         commande = limite;
     }
     return (uint8_t)((commande + 500) / 1000);
+}
+
+/* La perturbation agit apres la saturation nominale du regulateur.
+   Le regulateur ne recoit pas cette valeur : il reagit a la mesure seule.
+   Une deuxieme saturation protege la commande physique.
+   Les deux changements ont lieu aux frontieres d'echantillonnage. */
+static int8_t perturbation_pwm(uint32_t t_us)
+{
+    return (t_us >= PERT_DEBUT_US && t_us < PERT_FIN_US)
+           ? PERT_PWM_POINTS : 0;
+}
+
+static uint8_t pwm_effectif(uint8_t nominal, int8_t perturbation)
+{
+    int32_t u = (int32_t)nominal + perturbation;
+    if (u < 0) u = 0;
+    if (u > (int32_t)PWM_MAX) u = PWM_MAX;
+    return (uint8_t)u;
 }
 
 static void attendre_armement(void)
@@ -228,11 +242,17 @@ int main(void)
     GPIOC_MODER &= ~(3UL << 26U);
     b1_repos = b1_niveau();
 
-    uart_send_string("\r\nS10.7,M1,MODE=");
+    uart_send_string("\r\nS10.8,M1,MODE=");
     uart_send_string(nom_strategie());
-    uart_send_string(",CHARGE_ML=");
-    uart_send_uint(CHARGE_ML);
-    uart_send_string(",REF_RPM=30,PWM_MAX=60,Ts_us=20000,CPR=3881,MAX_TICKS=4000,NB=100\r\n");
+    uart_send_string(",CHARGE_ML=0,REF_RPM=30,PWM_MAX=60,Ts_us=20000,CPR=3881,MAX_TICKS=4000,NB=");
+    uart_send_uint(NB_MESURES);
+    uart_send_string(",PERT_DEBUT_US=");
+    uart_send_uint(PERT_DEBUT_US);
+    uart_send_string(",PERT_FIN_US=");
+    uart_send_uint(PERT_FIN_US);
+    uart_send_string(",PERT_PWM_POINTS=");
+    afficher_entier_signe(PERT_PWM_POINTS);
+    uart_send_string("\r\n");
     uart_send_string("B1_REPOS=");
     uart_send_uint(b1_repos);
     uart_send_string("\r\nPRET : maintenir B1 1 s puis relacher. B1 en marche = STOP.\r\n");
@@ -258,9 +278,11 @@ int main(void)
     uint32_t n = 0U;
     const char *raison = "OK";
 
-    feedforward_milli = (STRATEGIE == 1) ? 0 : calcul_feedforward_milli(CONSIGNE_MRPM);
+    feedforward_milli = calcul_feedforward_milli(CONSIGNE_MRPM);
     int32_t p_milli = 0;
-    uint8_t pwm_actuel = correcteur_pid(CONSIGNE_MRPM, 0, 0U, &p_milli);
+    uint8_t pwm_demande = correcteur_pid(CONSIGNE_MRPM, 0, 0U, &p_milli);
+    int8_t perturbation_actuelle = perturbation_pwm(0U);
+    uint8_t pwm_actuel = pwm_effectif(pwm_demande, perturbation_actuelle);
     pwm_set_duty(pwm_actuel);
     moteur_activer();
 
@@ -317,6 +339,8 @@ int main(void)
         mesures[n].erreur_milli = erreur;
         mesures[n].pwm_applique = pwm_actuel;
         mesures[n].pwm_calcule = pwm_suivant;
+        mesures[n].pwm_demande = pwm_demande;
+        mesures[n].perturbation = perturbation_actuelle;
         mesures[n].p_milli = p_milli;
         mesures[n].i_milli = integrale_milli;
         mesures[n].d_milli = derivee_filtree_milli;
@@ -348,15 +372,17 @@ int main(void)
             break;
         }
         if (n < NB_MESURES) {
-            pwm_set_duty(pwm_suivant);
-            pwm_actuel = pwm_suivant;
+            pwm_demande = pwm_suivant;
+            perturbation_actuelle = perturbation_pwm(maintenant - debut);
+            pwm_actuel = pwm_effectif(pwm_demande, perturbation_actuelle);
+            pwm_set_duty(pwm_actuel);
         }
     }
 
     /* Toute transmission UART a lieu apres l'arret du moteur. */
     securite_arret();
 
-    uart_send_string("n,t_us,dt_us,delta_ticks,rpm_avant,erreur_rpm,pwm_applique,pwm_calcule,FF_pct,P_pct,I_pct,D_pct\r\n");
+    uart_send_string("n,t_us,dt_us,delta_ticks,rpm_avant,erreur_rpm,pwm_applique,pwm_calcule,pwm_demande,perturbation_pct,FF_pct,P_pct,I_pct,D_pct\r\n");
     for (uint32_t i = 0; i < n; i++) {
         uart_send_uint(i + 1U); uart_send_char(',');
         uart_send_uint(mesures[i].t_us); uart_send_char(',');
@@ -366,6 +392,8 @@ int main(void)
         afficher_rpm(mesures[i].erreur_milli); uart_send_char(',');
         uart_send_uint(mesures[i].pwm_applique); uart_send_char(',');
         uart_send_uint(mesures[i].pwm_calcule); uart_send_char(',');
+        uart_send_uint(mesures[i].pwm_demande); uart_send_char(',');
+        afficher_entier_signe(mesures[i].perturbation); uart_send_char(',');
         afficher_rpm(feedforward_milli); uart_send_char(',');
         afficher_rpm(mesures[i].p_milli); uart_send_char(',');
         afficher_rpm(mesures[i].i_milli); uart_send_char(',');
