@@ -2055,42 +2055,495 @@
 	\subsection*{Séance 10 -- Boucle de contrôle vitesse}
 	
 	\begin{sessionbox}
+		\textbf{Date :} 19--22 décembre 2026 (validation finale le 22 décembre).
 		
-		\textbf{Objectif :} Stabiliser la vitesse moteur.
+		\textbf{Objectif :} Réguler la vitesse de M1 en boucle fermée, vérifier la précision, la rapidité et le rejet de perturbations, puis choisir et modulariser une loi de commande adaptée au robot V1.
 		
-		\vspace{0.3cm}
+		\textbf{Objectif pédagogique :} Comprendre concrètement P, I, D et le feedforward, distinguer anticipation et correction, comparer les solutions sur le matériel réel plutôt que supposer qu'un PID est nécessaire.
 		
-		\textbf{Technologie :} PID vitesse + encodeurs.
-		
-		\vspace{0.3cm}
-		
-		\textbf{Réalisation :}
-		
+		\textbf{Configuration :}
 		\begin{itemize}
-			\item implémentation d'un PID de vitesse ;
-			\item lecture encodeur ;
-			\item ajustement automatique du PWM.
+			\item NUCLEO-F446RE, TB6612FNG, M1, câblage et pilotes de la séance 9 conservés, sans HAL. TIM3 génère le PWM à 1 kHz.
+			\item TIM2 compte les transitions de l'encodeur (3881 ticks/tour) ; PA0 et PA1 restent en pull-up. TIM5 fournit la durée réelle entre acquisitions, avec une résolution d'une microseconde.
+			\item Échantillonnage nominal de 20 ms (50 Hz) ; PWM entier limité à 60~\%. Le sens avant correspond à un delta négatif : la mesure normalisée est donc $N_k=-60\,\Delta CNT_k/(3881\,\Delta t_k)$, où $\Delta t_k$ est en secondes.
+			\item Consignes successives de 40 puis 30 tr/min ; valeurs internes en milli-tr/min et milli-points de PWM. Le programme mémorise les données en RAM, puis transmet le CSV sur USART2 après arrêt.
 		\end{itemize}
 		
-		\vspace{0.3cm}
+		\begin{center}
+			\fbox{\parbox{0.90\textwidth}{\centering
+					Consigne $\longrightarrow$ correcteur $\longrightarrow$ TIM3 $\longrightarrow$ TB6612FNG $\longrightarrow$ M1\\[0.15cm]
+					M1 $\longrightarrow$ encodeur $\longrightarrow$ TIM2 + TIM5 $\longrightarrow$ calcul vitesse\\[0.15cm]
+					La vitesse mesurée revient au correcteur à chaque période.
+			}}
+		\end{center}
 		
-		\textbf{Problème attendu :}
+		\textbf{S10.1 -- Réponse indicielle et validation de la mesure :}
 		
-		Oscillations ou réponse trop lente.
+		Deux échelons de PWM à 40~\% enregistrent chacun 150 mesures sur 3 s. Les deltas initiaux sont négatifs et la vitesse en valeur absolue augmente progressivement. En fin d'essai, les vitesses oscillent autour de 36 tr/min (premier essai) et 37 tr/min (second essai), légèrement en dessous des 38,95 tr/min du palier de la séance 9. Le modèle à vide $N=0{,}987D-1{,}119$ est donc une approximation, non une calibration parfaite dans toutes les conditions. La constante de temps de la séance 9 ($\tau\approx0{,}11$ s) sert de point de départ.
 		
-		\vspace{0.3cm}
+		\textbf{S10.2 -- Correcteur proportionnel P :}
 		
-		\textbf{Solution :}
+		La loi est $u=K_p(40-N)$. Avec $K_p=1{,}5$, la vitesse se stabilise vers 22,6 tr/min pour un PWM de 25--26~\%. En doublant $K_p$ à 3, elle atteint environ 29,2 tr/min pour un PWM de 32--34~\%. Le correcteur réagit davantage mais conserve une erreur permanente. Si l'erreur était nulle, la commande P seule serait nulle et ne pourrait pas entretenir la rotation.
 		
-		Régler progressivement les gains, en commençant par le gain proportionnel.
+		\textbf{S10.3 -- Correcteur PI :}
 		
-		\vspace{0.3cm}
+		Ajout du terme intégral avec $K_p=1{,}5$ et $K_i=8$. L'intégrale mémorise progressivement le supplément de commande nécessaire. À 3 s, $N=40{,}189$ tr/min, $e=-0{,}189$ tr/min, $P=-0{,}283$ point et $I=42{,}927$ points ; le PWM calculé est 43~\%. Même lorsque l'erreur devient presque nulle, le moteur conserve sa commande grâce à I. Un anti-windup conditionnel évite d'accumuler l'intégrale dans le sens d'une saturation.
+		
+		\textbf{S10.4 -- Correcteur PID :}
+		
+		Ajout de $K_d=0{,}02$ et d'un filtre du premier ordre de constante $40$ ms sur la dérivée de la mesure. À 3 s, $N=40{,}191$ tr/min, $I=43{,}402$ points et $D=-0{,}104$ point. D agit surtout pendant les changements de vitesse ; aucun bénéfice décisif ne se dégage à consigne constante.
+		
+		\textbf{S10.5 -- Feedforward seul :}
+		
+		Le modèle affine de la séance 9 est inversé :
+		\[
+		u_{FF}=\frac{N_{ref}+1{,}119}{0{,}987}.
+		\]
+		Pour 40 tr/min, on obtient 41,661~\%, arrondi à 42~\%. Le moteur atteint environ 38,7 tr/min, sans correction de l'écart de modèle. Pour 30 tr/min, le feedforward donne 31,529~\%, arrondi à 32~\%.
+		
+		\textbf{S10.6 -- Feedforward + PI et feedforward + PID :}
+		
+		Le feedforward fournit immédiatement une estimation de la commande d'équilibre, P et I corrigeant l'erreur de vitesse. À 40 tr/min, la commande totale FF+PI saturée au démarrage reste à 60~\% ; l'anti-windup évite alors l'accumulation excessive de I. À 3 s, le FF est à 41,661 points, P à $-0{,}283$ point et I à 1,191 point. Le PWM calculé vaut 43~\%. Le PI n'a plus à construire toute la commande à partir de zéro : il corrige principalement l'erreur du modèle.
+		
+		\begin{center}
+			\small
+			\begin{tabular}{l r r}
+				\toprule
+				Loi de commande & Vitesse moyenne (tr/min) & Erreur signée (tr/min) \\
+				\midrule
+				P, $K_p=1{,}5$ & 22,61 & 17,39 \\
+				P, $K_p=3$ & 29,24 & 10,76 \\
+				PI & 39,99 & 0,01 \\
+				PID & 39,98 & 0,02 \\
+				FF & 38,70 & 1,30 \\
+				FF+PI & 40,04 & -0,04 \\
+				FF+PID & 40,02 & -0,02 \\
+				\bottomrule
+			\end{tabular}\\
+			Moyennes de la dernière seconde, consigne 40 tr/min (arrondies).
+		\end{center}
+		
+		\textbf{S10.7 -- Comparaison à vide puis sous charge :}
+		
+		La consigne est ramenée à 30 tr/min, le PWM maximal reste 60~\%, et les essais initiaux durent 2 s (100 acquisitions). La charge est une bouteille contenant 75 ml d'eau, suspendue à la ficelle enroulée sur la roue de 66,7 mm de diamètre. Le couple dû à l'eau seule est estimé à 24,54 mN\,m, sans la masse de la bouteille, la ficelle ni les variations de rayon.
+		
+		\begin{center}
+			\small
+			\begin{tabular}{l r r r}
+				\toprule
+				Loi & À vide (tr/min) & Charge (tr/min) & Erreur relative \\
+				\midrule
+				FF & 29,06 & 13,29 & 55,7~\% \\
+				PI & 29,93 & 29,37 & 2,1~\% \\
+				FF+PI & 30,03 & 29,87 & 0,43~\% \\
+				FF+PID & 30,03 & 29,83 & 0,57~\% \\
+				\bottomrule
+			\end{tabular}\\
+			À vide : dernière seconde ; en charge : échantillons 41--60, soit environ 0,8--1,2 s.\\
+			Erreur relative en charge calculée par rapport à 30 tr/min.
+		\end{center}
+		
+		\begin{center}
+			\begin{tabular}{l r l}
+				Consigne & 30,00 & \textcolor{gray}{\rule{7.5cm}{0.24cm}} \\
+				FF & 13,29 & \textcolor{myorange}{\rule{3.32cm}{0.24cm}} \\
+				PI & 29,37 & \textcolor{myblue}{\rule{7.34cm}{0.24cm}} \\
+				FF+PI & 29,87 & \textcolor{mygreen}{\rule{7.47cm}{0.24cm}} \\
+				FF+PID & 29,83 & \textcolor{myblue}{\rule{7.46cm}{0.24cm}}
+			\end{tabular}\\
+			\small Vitesse moyenne en charge (tr/min) sur la fenêtre commune.
+		\end{center}
+		
+		Sous charge, le feedforward seul conserve 32~\% de PWM et ralentit fortement. Les correcteurs intégraux augmentent la commande : environ 49--52~\% lorsque la consigne est presque atteinte. Avec la même bande à $\pm5$~\% (28,5--31,5 tr/min), les temps d'établissement observés sur la fenêtre utile sont environ 780 ms (PI), 480 ms (FF+PI) et 500 ms (FF+PID).
+		
+		\begin{warningbox}
+			Le premier essai PI sous charge présente une accélération inattendue à partir d'environ 1,36 s, puis un comptage nul en fin de cycle malgré le PWM à 60~\%. Lors de sa répétition, une accélération réapparaît vers 1,88 s alors que la commande diminue. Le changement de charge effective est probable mais sa cause exacte n'a pas été isolée. On exclut ces fins d'essai de la comparaison et retient une fenêtre commune avant l'anomalie. Les essais suivants sont limités à 1,2 s. Le volume annoncé est une étiquette expérimentale et non une mesure en temps réel du couple.
+		\end{warningbox}
+		
+		\textbf{S10.8 -- Rejet d'une perturbation reproductible :}
+		
+		La bouteille et la ficelle sont retirées. On injecte une perturbation logicielle de $-10$ points de PWM après le calcul de la commande nominale : de 0 à 0,6 s, commande normale ; de 0,6 à 1,2 s, commande réduite ; de 1,2 à 1,8 s, retour à la commande normale. Les changements ont lieu aux frontières des acquisitions. Les 90 mesures distinguent PWM demandé, PWM réellement appliqué, perturbation et contributions FF, P, I, D.
+		
+		\begin{center}
+			\fbox{\parbox{0.88\textwidth}{\centering
+					FF+PI ou FF+PID $\longrightarrow u_{nom}$ $\longrightarrow \boxed{+\,d}$ $\longrightarrow$ saturation $\longrightarrow$ moteur\\[0.14cm]
+					$d=0$ puis $-10$ puis $0$ point de PWM ; retour de vitesse par encodeur.
+			}}
+		\end{center}
+		
+		\begin{center}
+			\small
+			\begin{tabular}{l r r}
+				\toprule
+				Critère & FF+PI & FF+PID \\
+				\midrule
+				Minimum pendant perturbation (tr/min) & 26,279 & 27,048 \\
+				Retour durable à $\pm5$~\% (ms) & 320 & 340 \\
+				Erreur absolue moyenne (tr/min)\,(1) & 1,593 & 1,648 \\
+				Maximum après suppression (tr/min) & 34,006 & 34,003 \\
+				Récupération à $\pm5$~\% (ms) & 420 & 440 \\
+				Parcours (ticks) & 3417 & 3445 \\
+				\bottomrule
+			\end{tabular}\\
+			(1) Moyenne des erreurs absolues sur les 30 acquisitions perturbées.
+		\end{center}
+		
+		\begin{center}
+			\setlength{\unitlength}{1mm}
+			\begin{picture}(140,59)
+				\put(12,9){\line(1,0){119}}
+				\put(12,9){\line(0,1){37}}
+				\put(0,49){\scriptsize tr/min}
+				\put(124,0){\scriptsize s}
+				\put(12,51){\scriptsize perturbation}
+				\put(72,51){\scriptsize récupération}
+				\put(2,8.00){\scriptsize 25}
+				\put(10,9.00){\line(1,0){2}}
+				\put(2,15.40){\scriptsize 27}
+				\put(10,16.40){\line(1,0){2}}
+				\put(2,26.50){\scriptsize 30}
+				\put(10,27.50){\line(1,0){2}}
+				\put(2,37.60){\scriptsize 33}
+				\put(10,38.60){\line(1,0){2}}
+				\put(2,45.00){\scriptsize 35}
+				\put(10,46.00){\line(1,0){2}}
+				\put(12.00,7){\line(0,1){2}}
+				\put(9.00,2){\scriptsize 0,6}
+				\put(31.83,7){\line(0,1){2}}
+				\put(28.83,2){\scriptsize 0,8}
+				\put(51.67,7){\line(0,1){2}}
+				\put(48.67,2){\scriptsize 1}
+				\put(71.50,7){\line(0,1){2}}
+				\put(68.50,2){\scriptsize 1,2}
+				\put(91.33,7){\line(0,1){2}}
+				\put(88.33,2){\scriptsize 1,4}
+				\put(111.17,7){\line(0,1){2}}
+				\put(108.17,2){\scriptsize 1,6}
+				\put(131.00,7){\line(0,1){2}}
+				\put(128.00,2){\scriptsize 1,8}
+				{\color{gray}\multiput(71.50,9)(0,2){19}{\line(0,1){1}}}
+				{\color{gray}\multiput(12,27.50)(4,0){30}{\line(1,0){2}}}
+				{\color{mygreen}\linethickness{0.4mm}
+					\qbezier(12.01,28.03)(13.00,28.03)(13.99,28.03)
+					\qbezier(13.99,28.03)(14.98,23.74)(15.97,19.45)
+					\qbezier(15.97,19.45)(16.97,18.02)(17.96,16.59)
+					\qbezier(17.96,16.59)(18.95,16.59)(19.94,16.59)
+					\qbezier(19.94,16.59)(20.93,15.16)(21.92,13.73)
+					\qbezier(21.92,13.73)(22.92,15.16)(23.91,16.59)
+					\qbezier(23.91,16.59)(24.90,16.59)(25.89,16.59)
+					\qbezier(25.89,16.59)(26.88,18.02)(27.88,19.45)
+					\qbezier(27.88,19.45)(28.87,18.02)(29.86,16.59)
+					\qbezier(29.86,16.59)(30.85,18.02)(31.84,19.45)
+					\qbezier(31.84,19.45)(32.83,19.45)(33.83,19.45)
+					\qbezier(33.83,19.45)(34.82,20.88)(35.81,22.31)
+					\qbezier(35.81,22.31)(36.80,20.88)(37.79,19.45)
+					\qbezier(37.79,19.45)(38.79,20.88)(39.78,22.31)
+					\qbezier(39.78,22.31)(40.77,20.88)(41.76,19.45)
+					\qbezier(41.76,19.45)(42.75,22.31)(43.74,25.17)
+					\qbezier(43.74,25.17)(44.74,23.74)(45.73,22.31)
+					\qbezier(45.73,22.31)(46.72,22.31)(47.71,22.31)
+					\qbezier(47.71,22.31)(48.70,22.31)(49.70,22.31)
+					\qbezier(49.70,22.31)(50.69,22.31)(51.68,22.31)
+					\qbezier(51.68,22.31)(52.67,23.74)(53.66,25.17)
+					\qbezier(53.66,25.17)(54.65,25.17)(55.65,25.17)
+					\qbezier(55.65,25.17)(56.64,23.74)(57.63,22.31)
+					\qbezier(57.63,22.31)(58.62,23.74)(59.61,25.17)
+					\qbezier(59.61,25.17)(60.60,25.17)(61.60,25.17)
+					\qbezier(61.60,25.17)(62.59,25.17)(63.58,25.17)
+					\qbezier(63.58,25.17)(64.57,25.17)(65.56,25.17)
+					\qbezier(65.56,25.17)(66.56,25.17)(67.55,25.17)
+					\qbezier(67.55,25.17)(68.54,25.17)(69.53,25.17)
+					\qbezier(69.53,25.17)(70.52,25.17)(71.51,25.17)
+					\qbezier(71.51,25.17)(72.51,26.60)(73.50,28.03)
+					\qbezier(73.50,28.03)(74.49,29.46)(75.48,30.89)
+					\qbezier(75.48,30.89)(76.47,33.74)(77.47,36.60)
+					\qbezier(77.47,36.60)(78.46,38.03)(79.45,39.46)
+					\qbezier(79.45,39.46)(80.44,39.46)(81.43,39.46)
+					\qbezier(81.43,39.46)(82.42,40.89)(83.42,42.32)
+					\qbezier(83.42,42.32)(84.41,39.46)(85.40,36.60)
+					\qbezier(85.40,36.60)(86.39,36.60)(87.38,36.60)
+					\qbezier(87.38,36.60)(88.38,36.60)(89.37,36.60)
+					\qbezier(89.37,36.60)(90.36,38.03)(91.35,39.46)
+					\qbezier(91.35,39.46)(92.34,36.60)(93.33,33.75)
+					\qbezier(93.33,33.75)(94.33,35.17)(95.32,36.60)
+					\qbezier(95.32,36.60)(96.31,36.60)(97.30,36.60)
+					\qbezier(97.30,36.60)(98.29,35.17)(99.29,33.75)
+					\qbezier(99.29,33.75)(100.28,33.75)(101.27,33.75)
+					\qbezier(101.27,33.75)(102.26,33.75)(103.25,33.75)
+					\qbezier(103.25,33.75)(104.24,33.75)(105.24,33.75)
+					\qbezier(105.24,33.75)(106.23,32.32)(107.22,30.89)
+					\qbezier(107.22,30.89)(108.21,32.32)(109.20,33.75)
+					\qbezier(109.20,33.75)(110.20,33.75)(111.19,33.75)
+					\qbezier(111.19,33.75)(112.18,32.32)(113.17,30.89)
+					\qbezier(113.17,30.89)(114.16,29.46)(115.15,28.03)
+					\qbezier(115.15,28.03)(116.15,29.46)(117.14,30.89)
+					\qbezier(117.14,30.89)(118.13,29.46)(119.12,28.03)
+					\qbezier(119.12,28.03)(120.11,29.46)(121.11,30.89)
+					\qbezier(121.11,30.89)(122.10,30.89)(123.09,30.89)
+					\qbezier(123.09,30.89)(124.08,29.46)(125.07,28.03)
+					\qbezier(125.07,28.03)(126.06,29.46)(127.06,30.89)
+					\qbezier(127.06,30.89)(128.05,30.89)(129.04,30.89)
+					\qbezier(129.04,30.89)(130.02,29.46)(131.00,28.03)
+				}
+				{\color{myblue}\linethickness{0.4mm}
+					\qbezier(12.02,28.01)(13.01,29.44)(14.00,30.87)
+					\qbezier(14.00,30.87)(14.99,25.15)(15.98,19.43)
+					\qbezier(15.98,19.43)(16.97,18.00)(17.97,16.58)
+					\qbezier(17.97,16.58)(18.96,16.58)(19.95,16.58)
+					\qbezier(19.95,16.58)(20.94,18.01)(21.93,19.43)
+					\qbezier(21.93,19.43)(22.93,19.43)(23.92,19.43)
+					\qbezier(23.92,19.43)(24.91,18.00)(25.90,16.58)
+					\qbezier(25.90,16.58)(26.89,18.01)(27.89,19.43)
+					\qbezier(27.89,19.43)(28.88,19.43)(29.87,19.43)
+					\qbezier(29.87,19.43)(30.86,18.00)(31.85,16.58)
+					\qbezier(31.85,16.58)(32.85,18.01)(33.84,19.43)
+					\qbezier(33.84,19.43)(34.83,19.43)(35.82,19.43)
+					\qbezier(35.82,19.43)(36.81,19.43)(37.81,19.43)
+					\qbezier(37.81,19.43)(38.80,18.01)(39.79,16.58)
+					\qbezier(39.79,16.58)(40.78,18.01)(41.77,19.43)
+					\qbezier(41.77,19.43)(42.77,19.43)(43.76,19.43)
+					\qbezier(43.76,19.43)(44.75,20.86)(45.74,22.29)
+					\qbezier(45.74,22.29)(46.73,23.72)(47.72,25.15)
+					\qbezier(47.72,25.15)(48.72,23.72)(49.71,22.29)
+					\qbezier(49.71,22.29)(50.70,22.29)(51.69,22.29)
+					\qbezier(51.69,22.29)(52.68,23.72)(53.68,25.16)
+					\qbezier(53.68,25.16)(54.67,25.15)(55.66,25.15)
+					\qbezier(55.66,25.15)(56.65,23.72)(57.64,22.29)
+					\qbezier(57.64,22.29)(58.64,23.72)(59.63,25.15)
+					\qbezier(59.63,25.15)(60.62,25.15)(61.61,25.15)
+					\qbezier(61.61,25.15)(62.60,25.15)(63.60,25.16)
+					\qbezier(63.60,25.16)(64.59,25.16)(65.58,25.15)
+					\qbezier(65.58,25.15)(66.57,25.15)(67.56,25.15)
+					\qbezier(67.56,25.15)(68.56,25.15)(69.55,25.15)
+					\qbezier(69.55,25.15)(70.54,25.15)(71.53,25.15)
+					\qbezier(71.53,25.15)(72.52,26.59)(73.51,28.02)
+					\qbezier(73.51,28.02)(74.51,32.30)(75.50,36.58)
+					\qbezier(75.50,36.58)(76.49,36.58)(77.48,36.59)
+					\qbezier(77.48,36.59)(78.47,36.59)(79.47,36.59)
+					\qbezier(79.47,36.59)(80.46,36.59)(81.45,36.59)
+					\qbezier(81.45,36.59)(82.44,39.45)(83.43,42.31)
+					\qbezier(83.43,42.31)(84.43,39.45)(85.42,36.59)
+					\qbezier(85.42,36.59)(86.41,38.02)(87.40,39.45)
+					\qbezier(87.40,39.45)(88.39,38.02)(89.39,36.58)
+					\qbezier(89.39,36.58)(90.38,38.02)(91.37,39.45)
+					\qbezier(91.37,39.45)(92.36,38.02)(93.35,36.58)
+					\qbezier(93.35,36.58)(94.35,35.16)(95.34,33.73)
+					\qbezier(95.34,33.73)(96.33,35.16)(97.32,36.59)
+					\qbezier(97.32,36.59)(98.31,35.16)(99.31,33.73)
+					\qbezier(99.31,33.73)(100.30,35.16)(101.29,36.59)
+					\qbezier(101.29,36.59)(102.28,33.73)(103.27,30.87)
+					\qbezier(103.27,30.87)(104.27,32.30)(105.26,33.73)
+					\qbezier(105.26,33.73)(106.25,33.73)(107.24,33.72)
+					\qbezier(107.24,33.72)(108.23,33.73)(109.22,33.73)
+					\qbezier(109.22,33.73)(110.22,32.30)(111.21,30.86)
+					\qbezier(111.21,30.86)(112.20,32.30)(113.19,33.73)
+					\qbezier(113.19,33.73)(114.18,32.30)(115.18,30.87)
+					\qbezier(115.18,30.87)(116.17,30.87)(117.16,30.87)
+					\qbezier(117.16,30.87)(118.15,30.87)(119.14,30.87)
+					\qbezier(119.14,30.87)(120.14,30.87)(121.13,30.87)
+					\qbezier(121.13,30.87)(122.12,29.44)(123.11,28.01)
+					\qbezier(123.11,28.01)(124.10,29.44)(125.10,30.87)
+					\qbezier(125.10,30.87)(126.09,30.87)(127.08,30.87)
+					\qbezier(127.08,30.87)(128.07,29.44)(129.06,28.01)
+					\qbezier(129.06,28.01)(130.03,29.44)(131.00,30.87)
+				}
+			\end{picture}\\
+			\small \textcolor{mygreen}{\rule{6mm}{1pt}} FF+PI\quad \textcolor{myblue}{\rule{6mm}{1pt}} FF+PID\quad \textcolor{gray}{\rule{6mm}{1pt}} Consigne\\
+			\small S10.8 : détail des mesures de perturbation et de récupération.
+		\end{center}
+		
+		Au début de la perturbation, le PWM effectif du FF+PI passe de 34 à 24~\%. La vitesse chute ; la commande augmente et l'intégrale atteint 10,050 points à 1,2 s. Dès la suppression de la perturbation, le PWM effectif passe de 32 à 43~\%, tandis que I conserve temporairement la compensation. La vitesse dépasse la consigne avant que l'erreur négative ne fasse décroître l'intégrale jusqu'à 2,332 points en fin d'essai.
+		
+		Le D du FF+PID atteint environ $+0{,}966$ point à 0,64 s, puis $-0{,}949$ point à 1,24 s : il s'oppose aux variations rapides de vitesse. Le bénéfice mesuré reste limité avec les gains testés. Un écart de 0,77 tr/min représente approximativement un seul tick par acquisition de 20 ms ; un écart de 20 ms représente une seule période de boucle. Une unique réalisation par mode ne suffit pas à démontrer une supériorité statistique. La perturbation de commande n'est pas équivalente à une variation de couple mécanique.
+		
+		\textbf{Choix d'ingénierie : FF+PI.}
+		
+		Pour M1 et les conditions du prototype V1, retenir FF+PI avec $K_p=1{,}5$, $K_i=8$, sans dérivée. Ce choix fournit la précision attendue et un rejet satisfaisant de la perturbation, tout en réduisant le nombre de gains à régler. Il ne constitue pas un rejet général du PID, notamment pour la future boucle angulaire.
+		
+		\textbf{S10.9 -- Modularisation et validation finale :}
+		
+		Le calcul du correcteur est séparé du matériel dans \texttt{regulation.c} et \texttt{regulation.h}. Une instance \texttt{regulation\_t} conserve une configuration et sa propre intégrale. Le profil \texttt{REGULATION\_CONFIG\_M1} contient les gains, la pente et l'offset du modèle, ainsi que la limite du PWM. La fonction \texttt{regulation\_init()} initialise l'instance, \texttt{regulation\_calculer()} retourne le PWM et les contributions, et \texttt{regulation\_reset()} efface la mémoire I. Une consigne nulle efface I et retourne un PWM nul. Une entrée invalide donne une commande nulle et un indicateur d'échec à traiter dans le programme principal.
+		
+		\begin{center}
+			\fbox{\parbox{0.90\textwidth}{\centering
+					\texttt{main.c} : acquisition, chronométrage, sécurité et journalisation\\[0.1cm]
+					$\downarrow$ consigne, vitesse, $\Delta t$\\[0.1cm]
+					\texttt{regulation.c} : FF, P, I, anti-windup, saturation\\[0.1cm]
+					$\downarrow$ résultat et PWM nominal\\[0.1cm]
+					\texttt{main.c} $\longrightarrow$ contrôle de validité $\longrightarrow$ \texttt{pwm.c} / driver
+			}}
+		\end{center}
+		
+		\begin{verbatim}
+			regulation_t reg_m1 = {0};
+			/* Initialiser puis verifier le retour de regulation_init. */
+			/* Dans la boucle, apres mesure et verifications : */
+			regulation_resultat_t calcul =
+			regulation_calculer(&reg_m1, 30000, vitesse, dt_us);
+			/* Si calcul.valide : utiliser calcul.pwm_pct.
+			Sinon : arreter et desactiver le moteur. */
+		\end{verbatim}
+		
+		Le module a passé des tests C99 sur PC (compilation avec avertissements activés, saturation, remise à zéro, isolation des instances et entrées invalides). Le rejeu des 90 mesures FF+PI S10.8 a produit les mêmes contributions FF, P, I et PWM calculés que le journal d'origine. Le programme principal S10.9 a également été simulé avec des périphériques fictifs, notamment l'arrêt B1 ; la validation sur STM32 a ensuite été réalisée par un essai réel de 90 acquisitions.
+		
+		\begin{center}
+			\small
+			\begin{tabular}{l r r}
+				\toprule
+				Critère & S10.8 (FF+PI) & S10.9 (module) \\
+				\midrule
+				Vitesse minimale (tr/min) & 26,279 & 26,280 \\
+				Rejet à $\pm5$~\% (ms) & 320 & 320 \\
+				Vitesse maximale après retrait (tr/min) & 34,006 & 33,235 \\
+				Récupération à $\pm5$~\% (ms) & 420 & 400 \\
+				Parcours (ticks) & 3417 & 3417 \\
+				Nombre de mesures & 90 & 90 \\
+				\bottomrule
+			\end{tabular}
+		\end{center}
+		
+		\begin{center}
+			\setlength{\unitlength}{1mm}
+			\begin{picture}(140,59)
+				\put(12,9){\line(1,0){119}}
+				\put(12,9){\line(0,1){37}}
+				\put(0,49){\scriptsize tr/min}
+				\put(124,0){\scriptsize s}
+				\put(12,51){\scriptsize perturbation}
+				\put(72,51){\scriptsize récupération}
+				\put(2,8.00){\scriptsize 25}
+				\put(10,9.00){\line(1,0){2}}
+				\put(2,15.40){\scriptsize 27}
+				\put(10,16.40){\line(1,0){2}}
+				\put(2,26.50){\scriptsize 30}
+				\put(10,27.50){\line(1,0){2}}
+				\put(2,37.60){\scriptsize 33}
+				\put(10,38.60){\line(1,0){2}}
+				\put(2,45.00){\scriptsize 35}
+				\put(10,46.00){\line(1,0){2}}
+				\put(12.00,7){\line(0,1){2}}
+				\put(9.00,2){\scriptsize 0,6}
+				\put(31.83,7){\line(0,1){2}}
+				\put(28.83,2){\scriptsize 0,8}
+				\put(51.67,7){\line(0,1){2}}
+				\put(48.67,2){\scriptsize 1}
+				\put(71.50,7){\line(0,1){2}}
+				\put(68.50,2){\scriptsize 1,2}
+				\put(91.33,7){\line(0,1){2}}
+				\put(88.33,2){\scriptsize 1,4}
+				\put(111.17,7){\line(0,1){2}}
+				\put(108.17,2){\scriptsize 1,6}
+				\put(131.00,7){\line(0,1){2}}
+				\put(128.00,2){\scriptsize 1,8}
+				{\color{gray}\multiput(71.50,9)(0,2){19}{\line(0,1){1}}}
+				{\color{gray}\multiput(12,27.50)(4,0){30}{\line(1,0){2}}}
+				{\color{mygreen}\linethickness{0.4mm}
+					\qbezier(12.01,28.03)(13.00,28.03)(13.99,28.03)
+					\qbezier(13.99,28.03)(14.98,23.74)(15.97,19.45)
+					\qbezier(15.97,19.45)(16.97,18.02)(17.96,16.59)
+					\qbezier(17.96,16.59)(18.95,16.59)(19.94,16.59)
+					\qbezier(19.94,16.59)(20.93,15.16)(21.92,13.73)
+					\qbezier(21.92,13.73)(22.92,15.16)(23.91,16.59)
+					\qbezier(23.91,16.59)(24.90,16.59)(25.89,16.59)
+					\qbezier(25.89,16.59)(26.88,18.02)(27.88,19.45)
+					\qbezier(27.88,19.45)(28.87,18.02)(29.86,16.59)
+					\qbezier(29.86,16.59)(30.85,18.02)(31.84,19.45)
+					\qbezier(31.84,19.45)(32.83,19.45)(33.83,19.45)
+					\qbezier(33.83,19.45)(34.82,20.88)(35.81,22.31)
+					\qbezier(35.81,22.31)(36.80,20.88)(37.79,19.45)
+					\qbezier(37.79,19.45)(38.79,20.88)(39.78,22.31)
+					\qbezier(39.78,22.31)(40.77,20.88)(41.76,19.45)
+					\qbezier(41.76,19.45)(42.75,22.31)(43.74,25.17)
+					\qbezier(43.74,25.17)(44.74,23.74)(45.73,22.31)
+					\qbezier(45.73,22.31)(46.72,22.31)(47.71,22.31)
+					\qbezier(47.71,22.31)(48.70,22.31)(49.70,22.31)
+					\qbezier(49.70,22.31)(50.69,22.31)(51.68,22.31)
+					\qbezier(51.68,22.31)(52.67,23.74)(53.66,25.17)
+					\qbezier(53.66,25.17)(54.65,25.17)(55.65,25.17)
+					\qbezier(55.65,25.17)(56.64,23.74)(57.63,22.31)
+					\qbezier(57.63,22.31)(58.62,23.74)(59.61,25.17)
+					\qbezier(59.61,25.17)(60.60,25.17)(61.60,25.17)
+					\qbezier(61.60,25.17)(62.59,25.17)(63.58,25.17)
+					\qbezier(63.58,25.17)(64.57,25.17)(65.56,25.17)
+					\qbezier(65.56,25.17)(66.56,25.17)(67.55,25.17)
+					\qbezier(67.55,25.17)(68.54,25.17)(69.53,25.17)
+					\qbezier(69.53,25.17)(70.52,25.17)(71.51,25.17)
+					\qbezier(71.51,25.17)(72.51,26.60)(73.50,28.03)
+					\qbezier(73.50,28.03)(74.49,29.46)(75.48,30.89)
+					\qbezier(75.48,30.89)(76.47,33.74)(77.47,36.60)
+					\qbezier(77.47,36.60)(78.46,38.03)(79.45,39.46)
+					\qbezier(79.45,39.46)(80.44,39.46)(81.43,39.46)
+					\qbezier(81.43,39.46)(82.42,40.89)(83.42,42.32)
+					\qbezier(83.42,42.32)(84.41,39.46)(85.40,36.60)
+					\qbezier(85.40,36.60)(86.39,36.60)(87.38,36.60)
+					\qbezier(87.38,36.60)(88.38,36.60)(89.37,36.60)
+					\qbezier(89.37,36.60)(90.36,38.03)(91.35,39.46)
+					\qbezier(91.35,39.46)(92.34,36.60)(93.33,33.75)
+					\qbezier(93.33,33.75)(94.33,35.17)(95.32,36.60)
+					\qbezier(95.32,36.60)(96.31,36.60)(97.30,36.60)
+					\qbezier(97.30,36.60)(98.29,35.17)(99.29,33.75)
+					\qbezier(99.29,33.75)(100.28,33.75)(101.27,33.75)
+					\qbezier(101.27,33.75)(102.26,33.75)(103.25,33.75)
+					\qbezier(103.25,33.75)(104.24,33.75)(105.24,33.75)
+					\qbezier(105.24,33.75)(106.23,32.32)(107.22,30.89)
+					\qbezier(107.22,30.89)(108.21,32.32)(109.20,33.75)
+					\qbezier(109.20,33.75)(110.20,33.75)(111.19,33.75)
+					\qbezier(111.19,33.75)(112.18,32.32)(113.17,30.89)
+					\qbezier(113.17,30.89)(114.16,29.46)(115.15,28.03)
+					\qbezier(115.15,28.03)(116.15,29.46)(117.14,30.89)
+					\qbezier(117.14,30.89)(118.13,29.46)(119.12,28.03)
+					\qbezier(119.12,28.03)(120.11,29.46)(121.11,30.89)
+					\qbezier(121.11,30.89)(122.10,30.89)(123.09,30.89)
+					\qbezier(123.09,30.89)(124.08,29.46)(125.07,28.03)
+					\qbezier(125.07,28.03)(126.06,29.46)(127.06,30.89)
+					\qbezier(127.06,30.89)(128.05,30.89)(129.04,30.89)
+					\qbezier(129.04,30.89)(130.02,29.46)(131.00,28.03)
+				}
+				{\color{myblue}\linethickness{0.4mm}
+					\qbezier(12.00,28.03)(12.99,26.60)(13.98,25.17)
+					\qbezier(13.98,25.17)(14.98,22.31)(15.97,19.45)
+					\qbezier(15.97,19.45)(16.96,18.02)(17.95,16.59)
+					\qbezier(17.95,16.59)(18.94,15.16)(19.93,13.74)
+					\qbezier(19.93,13.74)(20.93,15.16)(21.92,16.59)
+					\qbezier(21.92,16.59)(26.88,18.02)(31.83,19.45)
+					\qbezier(31.83,19.45)(36.79,19.45)(41.75,19.46)
+					\qbezier(41.75,19.46)(46.71,20.89)(51.67,22.32)
+					\qbezier(51.67,22.32)(56.63,23.74)(61.58,25.17)
+					\qbezier(61.58,25.17)(66.54,26.60)(71.50,28.03)
+					\qbezier(71.50,28.03)(73.48,30.89)(75.47,33.75)
+					\qbezier(75.47,33.75)(78.44,36.61)(81.42,39.46)
+					\qbezier(81.42,39.46)(82.41,39.47)(83.40,39.47)
+					\qbezier(83.40,39.47)(87.37,38.04)(91.33,36.61)
+					\qbezier(91.33,36.61)(96.29,35.18)(101.25,33.75)
+					\qbezier(101.25,33.75)(106.21,32.32)(111.17,30.89)
+					\qbezier(111.17,30.89)(116.12,30.89)(121.08,30.89)
+					\qbezier(121.08,30.89)(126.04,30.89)(131.00,30.89)
+				}
+			\end{picture}\\
+			\small \textcolor{mygreen}{\rule{6mm}{1pt}} S10.8\quad \textcolor{myblue}{\rule{6mm}{1pt}} S10.9\quad \textcolor{gray}{\rule{6mm}{1pt}} Consigne\\
+			\small Comparaison avant/après modularisation (S10.9 : sélection de mesures).
+		\end{center}
+		
+		Fin d'essai réelle : \texttt{FIN,OK,PWM=0,STBY=0}. Le comportement est conservé dans les limites de la variabilité expérimentale ; à 1,800166 s, la vitesse mesurée du module est de 30,916 tr/min, le PWM appliqué 33~\% et I vaut 2,199 points. Cette validation porte sur M1, en marche avant.
+		
+		\textbf{Sécurité et limites :}
+		\begin{itemize}
+			\item Armement par maintien de B1 pendant 1 s puis relâchement stable ; départ différé de 3 s ; B1 en marche interrompt l'essai. Aucun redémarrage automatique.
+			\item Limites de 60~\% PWM, 4000 ticks (environ 21,6 cm théoriques à la périphérie de la roue), durée et nombre de mesures bornés. Arrêt sur absence de comptage pendant 400 ms, retard de boucle supérieur à 30 ms, delta anormal, vitesse hors de $\pm100$ tr/min ou sens inverse anormal. Les données sont transmises après mise à zéro du PWM et désactivation de STBY.
+			\item Les protections logicielles ne remplacent ni un arrêt électrique indépendant, ni une limitation réelle du courant ou du couple. Le courant sous charge n'a pas été mesuré. Les résultats ne valident pas encore la marche arrière, M2 ou l'équilibre du châssis.
+		\end{itemize}
 		
 		\textbf{Apprentissage :}
+		\begin{itemize}
+			\item P corrige l'erreur présente ; I compense une erreur persistante grâce à sa mémoire ; D freine les changements rapides, mais doit être filtré.
+			\item Le feedforward utilise un modèle pour anticiper la commande, sans mesurer la charge. La boucle fermée corrige ses imperfections.
+			\item Observer séparément les contributions et la commande appliquée permet d'expliquer la saturation et le dépassement lors du retrait d'une perturbation.
+			\item Comparer des solutions sous protocole commun, reconnaître les limites de mesure et choisir la solution la plus simple qui satisfait le besoin.
+		\end{itemize}
 		
-		Un PID mal réglé crée de l'instabilité au lieu de la corriger.
-		
+		\textbf{Prochaine étape :} Valider une seconde instance sur M2 avec ses propres paramètres, puis les deux moteurs simultanément, avant de poursuivre la boucle d'équilibre en simulation prévue dans la roadmap. La loi FF+PI de vitesse est disponible comme brique ; l'architecture complète de stabilisation angulaire reste à déterminer.
 	\end{sessionbox}
+	
 	
 	%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 	\subsection*{Séance 11 -- Boucle d'équilibre en simulation}
@@ -3241,17 +3694,123 @@
 	
 	À 40~\% de PWM, l'expérience a donné 38,95 tr/min à vide et 12,99 tr/min avec 150 ml d'eau. En boucle ouverte, la commande ne change pas pour compenser cette perturbation. En boucle fermée, le correcteur pourra exploiter l'écart de vitesse et adapter le PWM, dans les limites de tension, courant, vitesse et stabilité du système. L'implémentation et le réglage de cette régulation relèvent de la séance suivante.
 	
-	\subsection*{PID}
+	\subsection*{Asservissement de vitesse : P, PI, PID et feedforward}
 	
-	Le PID corrige l'erreur entre une consigne et une mesure :
+	\subsubsection*{Boucle ouverte, boucle fermée et performance}
 	
-	\begin{itemize}
-		\item le terme proportionnel réagit à l'erreur actuelle ;
-		\item le terme intégral corrige une erreur persistante ;
-		\item le terme dérivé anticipe les variations rapides de l'erreur.
-	\end{itemize}
+	La consigne $r=N_{ref}$ fixe la vitesse souhaitée. La mesure $y=N$ issue de l'encodeur fournit la vitesse moyenne sur un intervalle. L'erreur signée $e=r-y$ est l'information exploitée par le correcteur. Une charge résistante, un changement de tension d'alimentation ou une erreur du modèle peuvent modifier la vitesse pour un même PWM.
 	
-	Dans ce projet, un PID sera utilisé pour contrôler l'angle du robot et un autre pourra être utilisé pour la vitesse des moteurs. Les gains devront être réglés progressivement afin d'éviter les oscillations et l'instabilité.
+	\begin{center}
+		\fbox{\parbox{0.9\textwidth}{\centering
+				$r$ $\longrightarrow$ comparaison $\longrightarrow e$ $\longrightarrow C$ $\longrightarrow u$ $\longrightarrow G$ $\longrightarrow y$\\[0.15cm]
+				$\hphantom{r\longrightarrow}\uparrow\hspace{8cm}\downarrow$\\[0.1cm]
+				$\hphantom{r\longrightarrow}\text{retour négatif}\longleftarrow\text{mesure et encodeur}\longleftarrow y$
+		}}
+	\end{center}
+	
+	Un asservissement est évalué par sa précision (erreur finale ou moyenne), sa rapidité (temps de montée, temps d'établissement), son dépassement, sa stabilité et sa capacité à rejeter les perturbations. Le temps d'établissement à $\pm5$~\% est le premier instant à partir duquel la mesure reste dans cette bande sur l'observation disponible. Pour comparer une perturbation, le temps est compté depuis son application ou son retrait ; une entrée momentanée dans la bande ne suffit pas.
+	
+	\subsubsection*{P : corriger l'erreur actuelle}
+	
+	\[
+	u_P(t)=K_p e(t).
+	\]
+	Pour un moteur à 22,4 tr/min avec une consigne de 40 tr/min, $e=17{,}6$ tr/min. Avec $K_p=1{,}5$, la commande P est 26,4 points de PWM. Si l'erreur disparaissait, P disparaîtrait également. Or le moteur a besoin d'une commande non nulle pour tourner : P seul laisse donc une erreur en régime établi, sauf cas particulier.
+	
+	Pour le modèle statique $N=au+b$, avec $a=0{,}987$ et $b=-1{,}119$, et $u=K_p(r-N)$, on obtient sans saturation :
+	\[
+	e_\infty=\frac{r-b}{1+aK_p}.
+	\]
+	Augmenter $K_p$ réduit cette erreur dans le modèle, sans forcément pouvoir l'annuler. En pratique un gain trop élevé peut amplifier le bruit, provoquer des oscillations ou saturer l'actionneur.
+	
+	\subsubsection*{I : mémoriser l'erreur persistante}
+	
+	\[
+	u_I(t)=K_i\int_0^t e(\lambda)\,d\lambda,
+	\qquad u_{PI}(t)=K_pe(t)+u_I(t).
+	\]
+	Si l'erreur reste positive de 5 tr/min pendant 20 ms, $K_i=8$ ajoute $8\times5\times0{,}02=0{,}8$ point à l'intégrale. À l'acquisition suivante, cette contribution est conservée et éventuellement augmentée. Lorsque la vitesse atteint la consigne, I cesse presque d'évoluer mais n'est pas effacé : il fournit la commande permanente nécessaire. Si l'erreur devient négative, I diminue.
+	
+	Cette mémoire explique à la fois la précision en régime établi et le dépassement possible au retrait d'une charge. Un PI stable, disposant d'une marge de commande suffisante, peut annuler une erreur permanente due à une consigne ou à une perturbation constante. Il ne peut pas compenser une charge qui dépasse la capacité de l'actionneur.
+	
+	\subsubsection*{D : réagir à la tendance, pas connaître l'avenir}
+	
+	Le PID idéal s'écrit
+	\[
+	u(t)=K_pe(t)+K_i\int_0^t e(\lambda)\,d\lambda
+	+K_d\frac{de(t)}{dt}.
+	\]
+	Dans notre réalisation, D est calculé sur la mesure : $u_D=-K_d\,dy/dt$. Pour une consigne constante, c'est équivalent à dériver l'erreur. Lors d'un changement brusque de consigne, cela évite une impulsion dérivée liée au saut de cette consigne.
+	
+	Si la vitesse augmente rapidement vers la consigne, le terme D devient négatif et modère la commande. Si elle chute, D devient positif. Une mesure varie toutefois par paliers d'encodeur : dériver ces variations peut amplifier le bruit. Un filtre passe-bas est utilisé pour limiter cet effet ; il introduit aussi un retard.
+	
+	\begin{center}
+		\begin{tabular}{>{\bfseries}p{2cm}p{5.5cm}p{5cm}}
+			\toprule
+			Terme & Exploitation de l'information & Limite \\
+			\midrule
+			P & Erreur présente & Erreur statique possible \\
+			I & Accumulation des erreurs passées & Saturation, dépassement \\
+			D & Tendance locale de la mesure & Bruit, filtrage, réglage \\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	
+	\subsubsection*{Feedforward : anticipation par le modèle}
+	
+	Le feedforward utilise une estimation de la commande nécessaire à la consigne, indépendamment de l'erreur mesurée. Il n'est pas une nouvelle forme de rétroaction. Avec le modèle à vide de M1 :
+	\[
+	u_{FF}(r)=\frac{r+1{,}119}{0{,}987}.
+	\]
+	La commande à 30 tr/min vaut 31,529 points de PWM ; à 40 tr/min elle vaut 41,661 points. Si la charge change sans que le modèle soit actualisé, le FF seul ne le détecte pas. La rétroaction corrige cet écart :
+	\[
+	\boxed{u=\operatorname{sat}_{[0,60]}\bigl(u_{FF}+u_P+u_I\bigr)}
+	\]
+	Le FF peut être associé à P, PI ou PID ; l'ajout de D n'est pas obligatoire. Lors d'un démarrage à 40 tr/min, FF+P demande théoriquement $41{,}661+1{,}5\times40=101{,}661$ points. La saturation limite effectivement la commande à 60 points et l'anti-windup contrôle l'évolution de I.
+	
+	\begin{center}
+		\fbox{\parbox{0.9\textwidth}{\centering
+				Consigne $r$ $\longrightarrow$ inversion du modèle $\longrightarrow u_{FF}$\\[0.15cm]
+				Consigne $r$ et mesure $y$ $\longrightarrow$ erreur $e$ $\longrightarrow$ PI $\longrightarrow u_{PI}$\\[0.15cm]
+				$u_{FF}+u_{PI}$ $\longrightarrow$ saturation $\longrightarrow$ PWM $\longrightarrow$ moteur
+		}}
+	\end{center}
+	
+	\subsubsection*{Implémentation discrète, unités et anti-windup}
+	
+	La boucle est échantillonnée à $T_s=20$ ms. Le temps réellement mesuré par TIM5, $\Delta t_k$, est utilisé pour le calcul de vitesse et les intégrations :
+	\[
+	P_k=K_p e_k,\qquad I_k^{*}=I_{k-1}+K_i e_k\Delta t_k.
+	\]
+	Dans le PID testé, la dérivée brute et filtrée sont calculées par
+	\[
+	D_k^{brut}=-K_d\frac{y_k-y_{k-1}}{\Delta t_k},\qquad
+	D_k=D_{k-1}+\frac{\Delta t_k}{\tau_D+\Delta t_k}(D_k^{brut}-D_{k-1}).
+	\]
+	Avec $\tau_D=40$ ms et $\Delta t_k=20$ ms, le filtre applique un coefficient $1/3$. Le calcul en milli-unités évite d'arrondir prématurément les contributions et permet une implémentation entière déterministe. Les produits utilisent des intermédiaires sur 64 bits. Dans le module : 30000 représente 30 tr/min, 31529 représente 31,529 points de PWM et 20000 représente 20 ms.
+	
+	L'intégrale candidate est bornée à $[-60,60]$ points pour FF+PI. Si la commande candidate dépasse la borne haute tandis que $e>0$, ou passe sous la borne basse tandis que $e<0$, on conserve l'intégrale précédente. Une correction qui ramène la commande dans la plage peut toujours être intégrée. La somme est ensuite saturée, puis arrondie au PWM entier. L'anti-windup n'annule pas tous les dépassements et ne doit pas être confondu avec une protection électrique.
+	
+	À 20 ms, un tick d'encodeur correspond à
+	\[
+	\Delta N_{1\,tick}=\frac{60}{3881\times0{,}02}\approx 0{,}773\ \mathrm{tr/min}.
+	\]
+	Ainsi 51 et 52 ticks correspondent approximativement à 39,42 et 40,20 tr/min. Une mesure quantifiée qui alterne entre ces valeurs peut masquer une vitesse moyenne très proche de 40 tr/min. La vitesse de la ligne CSV correspond à la commande appliquée durant la fenêtre précédente ; le PWM calculé concerne la fenêtre suivante.
+	
+	\subsubsection*{Perturbations et robustesse}
+	
+	Une charge mécanique supplémentaire agit sur l'équation du mouvement et peut dépendre de la position et de l'accélération. Une perturbation logicielle agit sur l'entrée de commande : $u_{appl}=\operatorname{sat}(u_{nom}+d)$, avec $d=-10$ points dans S10.8. Elle est reproductible sans contact avec les pièces mobiles mais n'est pas équivalente à un échelon de couple résistant.
+	
+	Pendant la perturbation, I compense la diminution de vitesse. À la suppression, la compensation intégrale encore présente entraîne un PWM temporairement excessif ; l'erreur négative la réduit. Le rejet de perturbation doit donc être évalué pendant la perturbation et après son retrait, et pas seulement en régime établi.
+	
+	\subsubsection*{Autres familles de commandes étudiées conceptuellement}
+	
+	Le PID n'est pas obligatoire. Un correcteur tout-ou-rien est simple mais peut provoquer des oscillations autour de la consigne. La commande par mode glissant définit une surface, par exemple $s=e+\lambda\int e\,dt$, puis cherche à ramener $s$ vers zéro par une action de commutation ; elle peut être robuste à certaines incertitudes mais le phénomène de commutation rapide (chattering) et les limites de l'actionneur doivent être traités. Une approximation continue de la fonction signe peut réduire ce phénomène au prix d'un écart résiduel.
+	
+	Le retour d'état, éventuellement réglé par LQR, utilise un modèle d'état et des états mesurés ou estimés. La commande prédictive MPC optimise une séquence de commandes sous contraintes à partir d'un modèle. Ces approches sont pertinentes à étudier pour des systèmes plus complexes, mais n'ont pas été implémentées ni comparées expérimentalement dans cette séance.
+	
+	Le choix FF+PI est donc local : une boucle de vitesse simple sur M1, sous les conditions et gains essayés. L'équilibrage angulaire du robot est un problème distinct et pourra nécessiter une autre structure de régulation.
+	
 	
 	% ================================
 	% CHAPITRE 7
